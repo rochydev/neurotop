@@ -1,28 +1,55 @@
 //! File-based logging. Nothing is ever written to stdout or stderr, which belong to the UI.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
 
-/// Filter used when `RUST_LOG` is not set.
-const DEFAULT_FILTER: &str = "info";
+/// Per-user log location: the XDG state directory on Linux, `~/Library/Logs` on macOS and
+/// `%LOCALAPPDATA%` on Windows. Never a shared temp directory, which other users could pre-create.
+pub fn default_log_path() -> Option<PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        dirs::home_dir().map(|home| home.join("Library").join("Logs"))
+    } else {
+        dirs::state_dir().or_else(dirs::data_local_dir)
+    }?;
+    Some(base.join("neurotop").join("neurotop.log"))
+}
 
-/// Installs the global logger, writing to `path` with the level taken from `RUST_LOG`.
+/// Installs the file logger at `path` (or [`default_log_path`]). Logging is a diagnostic aid, so a
+/// setup failure prints one warning to stderr and the app carries on without logs.
 ///
 /// The returned guard flushes pending log lines when dropped; keep it alive until exit.
-pub fn init(path: &Path) -> Result<WorkerGuard> {
-    let filter = std::env::var(EnvFilter::DEFAULT_ENV).unwrap_or_else(|_| DEFAULT_FILTER.into());
+pub fn try_init(path: Option<&Path>) -> Option<WorkerGuard> {
+    let result = path
+        .map(Path::to_path_buf)
+        .or_else(default_log_path)
+        .ok_or_else(|| anyhow!("no per-user directory found; pass --log-file"))
+        .and_then(|path| init(&path));
+    match result {
+        Ok(guard) => Some(guard),
+        Err(err) => {
+            eprintln!("neurotop: logging disabled: {err:#}");
+            None
+        }
+    }
+}
+
+/// Installs the global logger, writing to `path` with the level taken from `RUST_LOG`.
+fn init(path: &Path) -> Result<WorkerGuard> {
+    let filter = std::env::var(EnvFilter::DEFAULT_ENV).unwrap_or_default();
     let (subscriber, guard) = file_subscriber(path, &filter)?;
     tracing::subscriber::set_global_default(subscriber)
         .context("a global logger is already installed")?;
     Ok(guard)
 }
 
-/// Builds a subscriber that appends plain-text events matching `filter` to `path`.
+/// Builds a subscriber that appends plain-text events matching `filter` to `path`
+/// (`filter` uses `RUST_LOG` syntax; empty or invalid directives mean INFO).
 fn file_subscriber(
     path: &Path,
     filter: &str,
@@ -47,8 +74,11 @@ fn file_subscriber(
         .with_context(|| format!("cannot open log file `{}`", path.display()))?;
     let (writer, guard) = tracing_appender::non_blocking(appender);
 
-    let filter = EnvFilter::try_new(filter)
-        .with_context(|| format!("invalid log filter `{filter}` (check RUST_LOG)"))?;
+    // Lossy on purpose: a `RUST_LOG` that is empty or written for another tool must not stop the
+    // app. Unparsable directives are dropped, and an empty filter falls back to INFO.
+    let filter = EnvFilter::builder()
+        .with_default_directive(LevelFilter::INFO.into())
+        .parse_lossy(filter);
     let subscriber = tracing_subscriber::registry().with(filter).with(
         tracing_subscriber::fmt::layer()
             .with_writer(writer)
@@ -83,6 +113,40 @@ mod tests {
             !contents.contains('\u{1b}'),
             "log must not contain ANSI escapes"
         );
+    }
+
+    fn log_with_filter(filter: &str) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("neurotop.log");
+        let (subscriber, guard) = file_subscriber(&path, filter).unwrap();
+        tracing::subscriber::with_default(subscriber, || tracing::info!("info event"));
+        drop(guard);
+        std::fs::read_to_string(&path).unwrap()
+    }
+
+    #[test]
+    fn empty_filter_falls_back_to_info() {
+        assert!(log_with_filter("").contains("info event"));
+    }
+
+    #[test]
+    fn invalid_filter_falls_back_to_info() {
+        assert!(log_with_filter("foo=notalevel").contains("info event"));
+    }
+
+    #[test]
+    fn default_log_path_is_per_user_not_shared_temp() {
+        let path = default_log_path().expect("every supported OS has a per-user directory");
+        assert!(
+            path.ends_with(Path::new("neurotop").join("neurotop.log")),
+            "{path:?}"
+        );
+        assert!(!path.starts_with(std::env::temp_dir()), "{path:?}");
+    }
+
+    #[test]
+    fn setup_failure_disables_logging_instead_of_failing() {
+        assert!(try_init(Some(Path::new("/"))).is_none());
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::args::{Cli, Command};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let _log_guard = logging::init(&cli.log_file)?;
+    let _log_guard = logging::try_init(cli.log_file.as_deref());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "neurotop starting");
     let result = dispatch(cli.command);
     if let Err(err) = &result {

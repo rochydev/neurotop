@@ -15,9 +15,9 @@ pub struct Cli {
     #[command(subcommand)]
     pub command: Command,
 
-    /// Where to write logs (verbosity is controlled with `RUST_LOG`).
-    #[arg(long, global = true, value_name = "PATH", default_value_os_t = default_log_file())]
-    pub log_file: PathBuf,
+    /// Where to write logs [default: a per-user log directory]. Verbosity comes from `RUST_LOG`.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub log_file: Option<PathBuf>,
 }
 
 /// The `neurotop` subcommands.
@@ -130,10 +130,6 @@ pub struct BenchArgs {
     /// Device to run the model on.
     #[arg(long, value_enum, default_value_t = DeviceArg::Cpu)]
     pub device: DeviceArg,
-}
-
-fn default_log_file() -> PathBuf {
-    std::env::temp_dir().join("neurotop").join("neurotop.log")
 }
 
 fn parse_finite(value: &str) -> Result<f32, String> {
@@ -350,10 +346,21 @@ mod tests {
     }
 
     #[test]
-    fn log_file_is_global_and_has_a_default() {
+    fn log_file_is_global_and_optional() {
         let cli = parse(&["demo", "--log-file", "x.log"]).unwrap();
-        assert_eq!(cli.log_file, PathBuf::from("x.log"));
-        let cli = parse(&["demo"]).unwrap();
-        assert!(cli.log_file.ends_with("neurotop.log"));
+        assert_eq!(cli.log_file, Some(PathBuf::from("x.log")));
+        assert!(parse(&["demo"]).unwrap().log_file.is_none());
+    }
+
+    #[test]
+    fn help_does_not_embed_machine_specific_paths() {
+        let help = Cli::command().render_long_help().to_string();
+        let temp = std::env::temp_dir();
+        assert!(!help.contains(temp.to_string_lossy().as_ref()), "{help}");
+        for var in ["HOME", "USERPROFILE"] {
+            if let Some(home) = std::env::var_os(var) {
+                assert!(!help.contains(home.to_string_lossy().as_ref()), "{help}");
+            }
+        }
     }
 }
