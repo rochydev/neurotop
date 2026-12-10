@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/RochyDev/neurotop"
+authors = ["RochyDev"]
+
+[workspace.dependencies]
+# Dependencies are added here when a crate first uses them (cargo warns on unused ones).
+# Verified versions for upcoming milestones live in the M0-M2 plan's Tech Stack line.
+
+[workspace.lints.rust]
+# `deny`, not `forbid`: the engine needs exactly one audited `unsafe` call (mmapping safetensors).
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# Numeric code converts usize <-> f32 for statistics constantly; precision loss is expected and harmless.
+cast_precision_loss = "allow"
+# Truncating casts are only applied to values bounded by model dimensions (< 2^32).
+cast_possible_truncation = "allow"
+# Error docs would repeat the thiserror enum verbatim.
+missing_errors_doc = "allow"
+# Too noisy on accessor and builder-style APIs.
+must_use_candidate = "allow"
+# Types like `trace::TraceError` read better with the module prefix repeated.
+module_name_repetitions = "allow"
+unwrap_used = "warn"
+expect_used = "warn"
+dbg_macro = "warn"
+
+# candle is unusable without optimisations; keep our own crates fast to compile.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

@@ -1,0 +1,21 @@
+[package]
+name = "neurotop"
+description = "htop for the neurons of an LLM: watch a local language model think, token by token."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["llm", "interpretability", "tui", "candle", "visualization"]
+categories = ["command-line-utilities", "science"]
+
+[[bin]]
+name = "neurotop"
+path = "src/main.rs"
+
+[dependencies]
+
+[lints]
+workspace = true
