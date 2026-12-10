@@ -1,0 +1,359 @@
+//! Command-line interface definition.
+
+use std::path::PathBuf;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+
+/// Model used when `--model` is not given.
+pub const DEFAULT_MODEL: &str = "HuggingFaceTB/SmolLM2-360M-Instruct";
+
+/// htop for the neurons of an LLM: watch a local language model think, token by token.
+#[derive(Debug, Parser)]
+#[command(name = "neurotop", version, about, long_about = None)]
+pub struct Cli {
+    /// What to do.
+    #[command(subcommand)]
+    pub command: Command,
+
+    /// Where to write logs (verbosity is controlled with `RUST_LOG`).
+    #[arg(long, global = true, value_name = "PATH", default_value_os_t = default_log_file())]
+    pub log_file: PathBuf,
+}
+
+/// The `neurotop` subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Load a model and watch it generate text.
+    Run(RunArgs),
+    /// Play back a recorded `.ntrace` file.
+    Replay(ReplayArgs),
+    /// Play the bundled demo trace (no model download needed).
+    Demo,
+    /// Convert a `.ntrace` file to JSON.
+    Export(ExportArgs),
+    /// Measure generation speed with and without probes and logit lens.
+    Bench(BenchArgs),
+}
+
+/// Arguments of `neurotop run`.
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    /// Hugging Face model id (`owner/name`) or path to a local model directory.
+    #[arg(long, default_value = DEFAULT_MODEL)]
+    pub model: String,
+
+    /// Prompt to complete. Without it, neurotop asks for one interactively.
+    #[arg(long)]
+    pub prompt: Option<String>,
+
+    /// Sampling temperature; 0 means greedy decoding.
+    #[arg(long, default_value_t = 0.7, value_parser = parse_temperature, allow_negative_numbers = true)]
+    pub temp: f32,
+
+    /// Nucleus sampling: keep the smallest set of tokens whose probability adds up to this.
+    #[arg(long, default_value_t = 0.9, value_parser = parse_top_p, allow_negative_numbers = true)]
+    pub top_p: f32,
+
+    /// Random seed, for reproducible sampling.
+    #[arg(long)]
+    pub seed: Option<u64>,
+
+    /// Maximum number of tokens to generate.
+    #[arg(long, default_value_t = 128, value_parser = clap::value_parser!(u32).range(1..))]
+    pub max_tokens: u32,
+
+    /// Record the session to this `.ntrace` file.
+    #[arg(long, value_name = "FILE")]
+    pub record: Option<PathBuf>,
+
+    /// Skip the logit lens (faster; the logit-lens panel stays empty).
+    #[arg(long)]
+    pub no_logit_lens: bool,
+
+    /// Device to run the model on.
+    #[arg(long, value_enum, default_value_t = DeviceArg::Cpu)]
+    pub device: DeviceArg,
+
+    /// Send the prompt as-is instead of wrapping it in the model's chat template.
+    #[arg(long)]
+    pub raw: bool,
+
+    /// Print the generated text to stdout instead of opening the terminal UI.
+    #[arg(long)]
+    pub plain: bool,
+}
+
+/// Compute device selectable from the command line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DeviceArg {
+    /// Run on the CPU (always available).
+    Cpu,
+    /// Run on an NVIDIA GPU (requires building with `--features cuda`).
+    Cuda,
+    /// Run on an Apple GPU (requires building with `--features metal`).
+    Metal,
+}
+
+/// Arguments of `neurotop replay`.
+#[derive(Debug, Args)]
+pub struct ReplayArgs {
+    /// Trace file to play back.
+    pub file: PathBuf,
+
+    /// Playback speed multiplier.
+    #[arg(long, default_value_t = 1.0, value_parser = parse_speed, allow_negative_numbers = true)]
+    pub speed: f32,
+}
+
+/// Arguments of `neurotop export`.
+#[derive(Debug, Args)]
+pub struct ExportArgs {
+    /// Trace file to convert.
+    pub file: PathBuf,
+
+    /// Output JSON file.
+    #[arg(long, value_name = "FILE")]
+    pub json: PathBuf,
+}
+
+/// Arguments of `neurotop bench`.
+#[derive(Debug, Args)]
+pub struct BenchArgs {
+    /// Hugging Face model id (`owner/name`) or path to a local model directory.
+    #[arg(long, default_value = DEFAULT_MODEL)]
+    pub model: String,
+
+    /// Number of tokens to generate per measured run.
+    #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(1..))]
+    pub tokens: u32,
+
+    /// Device to run the model on.
+    #[arg(long, value_enum, default_value_t = DeviceArg::Cpu)]
+    pub device: DeviceArg,
+}
+
+fn default_log_file() -> PathBuf {
+    std::env::temp_dir().join("neurotop").join("neurotop.log")
+}
+
+fn parse_finite(value: &str) -> Result<f32, String> {
+    let parsed: f32 = value
+        .parse()
+        .map_err(|_| format!("`{value}` is not a number"))?;
+    if parsed.is_finite() {
+        Ok(parsed)
+    } else {
+        Err(format!("`{value}` is not a finite number"))
+    }
+}
+
+fn parse_temperature(value: &str) -> Result<f32, String> {
+    let temp = parse_finite(value)?;
+    if temp >= 0.0 {
+        Ok(temp)
+    } else {
+        Err("temperature must be 0 (greedy) or positive".to_owned())
+    }
+}
+
+fn parse_top_p(value: &str) -> Result<f32, String> {
+    let top_p = parse_finite(value)?;
+    if top_p > 0.0 && top_p <= 1.0 {
+        Ok(top_p)
+    } else {
+        Err("top-p must be greater than 0 and at most 1".to_owned())
+    }
+}
+
+fn parse_speed(value: &str) -> Result<f32, String> {
+    let speed = parse_finite(value)?;
+    if speed > 0.0 {
+        Ok(speed)
+    } else {
+        Err("speed must be positive".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::{CommandFactory, Parser};
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("neurotop").chain(args.iter().copied()))
+    }
+
+    fn run_args(args: &[&str]) -> RunArgs {
+        match parse(args).expect("valid arguments").command {
+            Command::Run(run) => run,
+            other => panic!("expected `run`, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn run_defaults() {
+        let run = run_args(&["run"]);
+        assert_eq!(run.model, "HuggingFaceTB/SmolLM2-360M-Instruct");
+        assert!(run.prompt.is_none());
+        assert!((run.temp - 0.7).abs() < f32::EPSILON);
+        assert!((run.top_p - 0.9).abs() < f32::EPSILON);
+        assert!(run.seed.is_none());
+        assert_eq!(run.max_tokens, 128);
+        assert!(run.record.is_none());
+        assert!(!run.no_logit_lens);
+        assert_eq!(run.device, DeviceArg::Cpu);
+        assert!(!run.raw);
+        assert!(!run.plain);
+    }
+
+    #[test]
+    fn run_parses_every_flag() {
+        let run = run_args(&[
+            "run",
+            "--model",
+            "./models/smol",
+            "--prompt",
+            "hello",
+            "--temp",
+            "1.2",
+            "--top-p",
+            "0.5",
+            "--seed",
+            "42",
+            "--max-tokens",
+            "16",
+            "--record",
+            "out.ntrace",
+            "--no-logit-lens",
+            "--device",
+            "cuda",
+            "--raw",
+            "--plain",
+        ]);
+        assert_eq!(run.model, "./models/smol");
+        assert_eq!(run.prompt.as_deref(), Some("hello"));
+        assert!((run.temp - 1.2).abs() < f32::EPSILON);
+        assert!((run.top_p - 0.5).abs() < f32::EPSILON);
+        assert_eq!(run.seed, Some(42));
+        assert_eq!(run.max_tokens, 16);
+        assert_eq!(
+            run.record.as_deref(),
+            Some(std::path::Path::new("out.ntrace"))
+        );
+        assert!(run.no_logit_lens);
+        assert_eq!(run.device, DeviceArg::Cuda);
+        assert!(run.raw);
+        assert!(run.plain);
+    }
+
+    #[test]
+    fn rejects_negative_temp() {
+        assert!(parse(&["run", "--temp", "-0.1"]).is_err());
+    }
+
+    #[test]
+    fn negative_values_get_a_range_explanation() {
+        let err = parse(&["run", "--temp", "-1"]).unwrap_err().to_string();
+        assert!(
+            err.contains("temperature must be 0 (greedy) or positive"),
+            "{err}"
+        );
+        let err = parse(&["run", "--top-p", "-0.5"]).unwrap_err().to_string();
+        assert!(err.contains("top-p must be greater than 0"), "{err}");
+        let err = parse(&["replay", "a.ntrace", "--speed", "-2"])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("speed must be positive"), "{err}");
+    }
+
+    #[test]
+    fn rejects_non_finite_temp() {
+        for value in ["NaN", "inf"] {
+            assert!(
+                parse(&["run", "--temp", value]).is_err(),
+                "accepted --temp {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_temp_zero() {
+        assert!(parse(&["run", "--temp", "0"]).is_ok());
+    }
+
+    #[test]
+    fn rejects_top_p_out_of_range() {
+        for value in ["0", "1.5", "-1", "NaN"] {
+            assert!(
+                parse(&["run", "--top-p", value]).is_err(),
+                "accepted --top-p {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_top_p_one() {
+        assert!(parse(&["run", "--top-p", "1"]).is_ok());
+    }
+
+    #[test]
+    fn rejects_zero_max_tokens() {
+        assert!(parse(&["run", "--max-tokens", "0"]).is_err());
+    }
+
+    #[test]
+    fn replay_defaults_to_normal_speed() {
+        let Command::Replay(replay) = parse(&["replay", "a.ntrace"]).unwrap().command else {
+            panic!("expected `replay`");
+        };
+        assert_eq!(replay.file, PathBuf::from("a.ntrace"));
+        assert!((replay.speed - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn replay_rejects_non_positive_speed() {
+        for value in ["0", "-2"] {
+            assert!(parse(&["replay", "a.ntrace", "--speed", value]).is_err());
+        }
+    }
+
+    #[test]
+    fn export_requires_json() {
+        assert!(parse(&["export", "a.ntrace"]).is_err());
+        let Command::Export(export) = parse(&["export", "a.ntrace", "--json", "a.json"])
+            .unwrap()
+            .command
+        else {
+            panic!("expected `export`");
+        };
+        assert_eq!(export.json, PathBuf::from("a.json"));
+    }
+
+    #[test]
+    fn demo_takes_no_arguments() {
+        assert!(matches!(parse(&["demo"]).unwrap().command, Command::Demo));
+    }
+
+    #[test]
+    fn bench_defaults() {
+        let Command::Bench(bench) = parse(&["bench"]).unwrap().command else {
+            panic!("expected `bench`");
+        };
+        assert_eq!(bench.model, "HuggingFaceTB/SmolLM2-360M-Instruct");
+        assert_eq!(bench.tokens, 64);
+        assert_eq!(bench.device, DeviceArg::Cpu);
+    }
+
+    #[test]
+    fn log_file_is_global_and_has_a_default() {
+        let cli = parse(&["demo", "--log-file", "x.log"]).unwrap();
+        assert_eq!(cli.log_file, PathBuf::from("x.log"));
+        let cli = parse(&["demo"]).unwrap();
+        assert!(cli.log_file.ends_with("neurotop.log"));
+    }
+}
