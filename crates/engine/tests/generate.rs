@@ -180,7 +180,9 @@ fn tiny_traced_generation_matches_untraced() {
         for head in &frame.layers[0].heads {
             assert!(head.top.iter().all(|t| (t.position as usize) < kv_len));
         }
-        assert!(frame.timing.forward_ms > 0.0 && frame.timing.tokens_per_sec > 0.0);
+        assert!(frame.timing.forward_ms > 0.0);
+        // The first frame also processed the prompt: its decode speed is not known yet.
+        assert_eq!(frame.timing.tokens_per_sec > 0.0, i > 0, "frame {i}");
     }
 }
 
@@ -199,7 +201,9 @@ fn tiny_trace_meta_describes_model_prompt_and_settings() {
     let req = traced(request("t3 t14 t15", true, 0.5, 9, 4), true);
     let prompt_tokens = engine.prompt_tokens(&req).unwrap();
     let texts: Vec<&str> = prompt_tokens.iter().map(|t| t.text.as_str()).collect();
-    assert_eq!(texts, ["t3", "t14", "t15"]);
+    // Streamed like generated text: concatenated, the prompt tokens reproduce the prompt.
+    assert_eq!(texts, ["t3", " t14", " t15"]);
+    assert_eq!(texts.concat(), "t3 t14 t15");
     assert_eq!(prompt_tokens[1].id, 14);
     let meta = engine.trace_meta(&req, prompt_tokens);
     assert_eq!(meta.format_version, neurotop_trace::FORMAT_VERSION);

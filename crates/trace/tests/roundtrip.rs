@@ -130,3 +130,24 @@ fn write_v1_fixture() {
         sample_trace(2, 2).save(&fixture()).unwrap();
     }
 }
+
+/// A huge non-trace file: reading past the header would be a bug.
+struct HugeNonTrace {
+    served: usize,
+}
+
+impl std::io::Read for HugeNonTrace {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        assert!(self.served < 64, "read past the header of a non-trace file");
+        let n = buf.len().min(16);
+        buf[..n].fill(b'x');
+        self.served += n;
+        Ok(n)
+    }
+}
+
+#[test]
+fn bad_magic_is_detected_from_the_header_alone() {
+    let err = Trace::read_from(HugeNonTrace { served: 0 }).unwrap_err();
+    assert!(matches!(err, TraceError::BadMagic), "{err:?}");
+}

@@ -45,9 +45,40 @@ impl TextTokenizer {
             .unwrap_or_else(|_| format!("<{id}>"))
     }
 
+    /// The text `id` adds after token `prev` (special tokens included). Decoding `id` on its own
+    /// would lose a SentencePiece leading space; a token that is only part of a UTF-8 character
+    /// has no text of its own and falls back to its standalone decode (`U+FFFD`).
+    pub fn token_text_after(&self, prev: u32, id: u32) -> String {
+        let decode = |ids: &[u32]| self.0.decode(ids, false).ok();
+        let context = decode(&[prev]).filter(|text| !text.ends_with('\u{FFFD}'));
+        context
+            .zip(decode(&[prev, id]))
+            .and_then(|(context, both)| both.strip_prefix(&context).map(str::to_owned))
+            .filter(|text| !text.is_empty() && !text.contains('\u{FFFD}'))
+            .unwrap_or_else(|| self.token_text(id))
+    }
+
+    /// Per-token texts of a sequence, decoded the way generated text is streamed: special
+    /// tokens verbatim, and a character split across tokens appears whole on its last token
+    /// (earlier ones get `""`). Concatenated, they reproduce the decoded sequence.
+    pub fn stream_texts(&self, ids: &[u32]) -> Result<Vec<String>, EngineError> {
+        let verbatim = Verbatim(self);
+        let mut stream = TextStream::default();
+        ids.iter().map(|&id| stream.push(&verbatim, id)).collect()
+    }
+
     /// The id of an exact token string such as `<|im_end|>`, if the vocabulary has it.
     pub fn token_id(&self, token: &str) -> Option<u32> {
         self.0.token_to_id(token)
+    }
+}
+
+/// Decodes with special tokens kept, for showing prompt tokens.
+struct Verbatim<'a>(&'a TextTokenizer);
+
+impl Decode for Verbatim<'_> {
+    fn decode(&self, ids: &[u32]) -> Result<String, EngineError> {
+        self.0.0.decode(ids, false).map_err(tokenizer_error)
     }
 }
 
@@ -215,6 +246,62 @@ mod tests {
         let decoder = FakeDecoder::new(&[(1, &[0xC3]), (2, b"ok")]);
         let mut stream = TextStream::with_context(&decoder, &[1]).unwrap();
         assert_eq!(stream.push(&decoder, 2).unwrap(), "ok");
+    }
+
+    fn tokenizer(vocab: &str, pre_tokenizer: &str, decoder: &str) -> TextTokenizer {
+        TextTokenizer::from_json(&format!(
+            r#"{{"version":"1.0","truncation":null,"padding":null,
+                "added_tokens":[{{"id":9,"content":"<s>","single_word":false,"lstrip":false,
+                  "rstrip":false,"normalized":false,"special":true}}],
+                "normalizer":null,"pre_tokenizer":{pre_tokenizer},"post_processor":null,
+                "decoder":{decoder},
+                "model":{{"type":"WordLevel","vocab":{{{vocab},"<s>":9}},"unk_token":"<s>"}}}}"#
+        ))
+        .unwrap()
+    }
+
+    /// SentencePiece-style: `▁` marks a leading space that a standalone decode drops.
+    fn sentencepiece() -> TextTokenizer {
+        tokenizer(
+            r#""▁is":0,"▁Paris":1"#,
+            r#"{"type":"Metaspace","replacement":"▁","prepend_scheme":"always","split":true}"#,
+            r#"{"type":"Metaspace","replacement":"▁","prepend_scheme":"always","split":true}"#,
+        )
+    }
+
+    /// Byte-level: "ñ" is the two byte tokens `Ã` (0xC3) and `±` (0xB1).
+    fn byte_level() -> TextTokenizer {
+        tokenizer(
+            r#""a":0,"Ã":1,"±":2"#,
+            "null",
+            r#"{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}"#,
+        )
+    }
+
+    #[test]
+    fn token_text_after_keeps_the_leading_space() {
+        let tok = sentencepiece();
+        assert_eq!(tok.token_text(1), "Paris");
+        assert_eq!(tok.token_text_after(0, 1), " Paris");
+    }
+
+    #[test]
+    fn token_text_after_falls_back_for_byte_pieces() {
+        let tok = byte_level();
+        assert_eq!(tok.token_text_after(0, 0), "a");
+        // Half a character has no text of its own; it shows as the replacement character.
+        assert_eq!(tok.token_text_after(0, 1), "\u{FFFD}");
+    }
+
+    #[test]
+    fn stream_texts_complete_split_characters_and_keep_special_tokens() {
+        let tok = byte_level();
+        assert_eq!(
+            tok.stream_texts(&[9, 0, 1, 2, 0]).unwrap(),
+            ["<s>", "a", "", "ñ", "a"]
+        );
+        let sp = sentencepiece();
+        assert_eq!(sp.stream_texts(&[0, 1]).unwrap(), ["is", " Paris"]);
     }
 
     fn stream_all(decoder: &FakeDecoder, ids: &[u32]) -> Vec<String> {

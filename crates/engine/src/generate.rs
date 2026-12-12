@@ -140,7 +140,8 @@ impl RateMeter {
     }
 }
 
-/// A loaded model ready to generate.
+/// A loaded model ready to generate. `Send + Sync`, so it can live on a dedicated inference
+/// thread (checked at compile time below).
 #[derive(Debug)]
 pub struct Engine {
     model: Llama,
@@ -195,12 +196,11 @@ impl Engine {
     /// The tokens the model will see for `req`: the prompt with its chat template applied.
     pub fn prompt_tokens(&self, req: &GenerateRequest) -> Result<Vec<TokenText>, EngineError> {
         let (_, ids) = self.encode_prompt(req)?;
+        let texts = self.tokenizer.stream_texts(&ids)?;
         Ok(ids
             .into_iter()
-            .map(|id| TokenText {
-                id,
-                text: self.tokenizer.token_text(id),
-            })
+            .zip(texts)
+            .map(|(id, text)| TokenText { id, text })
             .collect())
     }
 
@@ -265,7 +265,6 @@ impl Engine {
             TextStream::with_context(&self.tokenizer, &prompt_ids[prompt_ids.len() - 1..])?;
         let mut recorder = Recorder::new(self.model.n_layers());
         let mut rate = RateMeter::new(16);
-        let text_of = |id: u32| self.tokenizer.token_text(id);
         let start = Instant::now();
         let mut prefill = Duration::ZERO;
         let mut input = prompt_ids.clone();
@@ -298,6 +297,9 @@ impl Engine {
                 .probes
                 .as_ref()
                 .map(|cfg| {
+                    // Candidates are shown as continuations of the last input token.
+                    let prev = input.last().copied().unwrap_or(id);
+                    let text_of = |candidate: u32| self.tokenizer.token_text_after(prev, candidate);
                     let inputs = Step {
                         logits: &logits,
                         chosen: id,
@@ -319,9 +321,8 @@ impl Engine {
                 rate.push(step_time);
             }
             if let Some(frame) = &mut frame {
-                frame.timing.tokens_per_sec = rate
-                    .tokens_per_sec()
-                    .unwrap_or_else(|| 1.0 / step_time.as_secs_f32().max(f32::EPSILON));
+                // Unknown (0) until a decoding step has been measured.
+                frame.timing.tokens_per_sec = rate.tokens_per_sec().unwrap_or(0.0);
             }
             generated += 1;
             let token = GeneratedToken {
@@ -362,6 +363,11 @@ impl Engine {
         Ok((template, ids))
     }
 }
+
+const _: fn() = || {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Engine>();
+};
 
 /// Short device name as shown to users and stored in traces.
 fn device_name(device: &Device) -> &'static str {

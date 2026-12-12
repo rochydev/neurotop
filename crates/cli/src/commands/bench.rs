@@ -55,17 +55,15 @@ pub fn execute(args: &BenchArgs) -> Result<()> {
 
     eprintln!("Warming up…");
     measure(&engine, None, 8)?;
-    let mut results = Vec::with_capacity(modes.len());
-    for mode in &modes {
-        eprintln!(
-            "Measuring \"{}\" ({RUNS} runs of {} tokens)…",
-            mode.name, args.tokens
-        );
-        let runs = (0..RUNS)
-            .map(|_| measure(&engine, mode.probes, args.tokens))
-            .collect::<Result<Vec<_>>>()?;
-        results.push(summarize(&runs));
+    // Rounds interleave the modes, so slow drift (thermals, turbo) affects them all alike.
+    let mut runs: Vec<Vec<Measurement>> = modes.iter().map(|_| Vec::with_capacity(RUNS)).collect();
+    for round in 1..=RUNS {
+        eprintln!("Round {round}/{RUNS} ({} tokens per mode)…", args.tokens);
+        for (mode, mode_runs) in modes.iter().zip(&mut runs) {
+            mode_runs.push(measure(&engine, mode.probes, args.tokens)?);
+        }
     }
+    let results: Vec<Measurement> = runs.iter().map(|r| summarize(r)).collect();
 
     println!(
         "model: {} · device: {device} · {} tokens per run, median of {RUNS} runs",

@@ -27,14 +27,17 @@ impl Trace {
         Ok(())
     }
 
-    /// Reads a trace in the `.ntrace` format.
+    /// Reads a trace in the `.ntrace` format. Only the 10-byte header is read before the file
+    /// is recognised, so opening a large non-trace file by mistake fails fast.
     pub fn read_from(mut reader: impl Read) -> Result<Self, TraceError> {
-        let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes)?;
-        if bytes.get(..MAGIC.len()) != Some(&MAGIC[..]) {
+        let mut header = Vec::with_capacity(HEADER_LEN);
+        (&mut reader)
+            .take(HEADER_LEN as u64)
+            .read_to_end(&mut header)?;
+        if header.get(..MAGIC.len()) != Some(&MAGIC[..]) {
             return Err(TraceError::BadMagic);
         }
-        let Some(&[lo, hi]) = bytes.get(MAGIC.len()..HEADER_LEN) else {
+        let Some(&[lo, hi]) = header.get(MAGIC.len()..HEADER_LEN) else {
             return Err(TraceError::Corrupt("missing format version".to_owned()));
         };
         let found = u16::from_le_bytes([lo, hi]);
@@ -44,7 +47,9 @@ impl Trace {
                 supported: FORMAT_VERSION,
             });
         }
-        let (trace, rest) = postcard::take_from_bytes::<Self>(&bytes[HEADER_LEN..])
+        let mut payload = Vec::new();
+        reader.read_to_end(&mut payload)?;
+        let (trace, rest) = postcard::take_from_bytes::<Self>(&payload)
             .map_err(|err| TraceError::Corrupt(err.to_string()))?;
         if !rest.is_empty() {
             return Err(TraceError::Corrupt(format!(
@@ -61,7 +66,16 @@ impl Trace {
         let tmp = path.with_extension("ntrace.tmp");
         let result = File::create(&tmp)
             .map_err(TraceError::from)
-            .and_then(|file| self.write_to(BufWriter::new(file)))
+            .and_then(|file| {
+                let mut writer = BufWriter::new(file);
+                self.write_to(&mut writer)?;
+                // Durable before the rename makes it visible.
+                writer
+                    .into_inner()
+                    .map_err(std::io::IntoInnerError::into_error)?
+                    .sync_all()?;
+                Ok(())
+            })
             .and_then(|()| std::fs::rename(&tmp, path).map_err(TraceError::from));
         if result.is_err() {
             // Best effort: the original error is what matters.

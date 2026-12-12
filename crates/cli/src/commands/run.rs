@@ -23,6 +23,9 @@ pub fn execute(args: RunArgs) -> Result<()> {
     };
     if let Some(path) = &args.record {
         // Fail before loading the model and generating, not after.
+        if path.is_dir() {
+            bail!("cannot record to `{}`: it is a directory", path.display());
+        }
         let dir = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         if let Some(dir) = dir.filter(|dir| !dir.is_dir()) {
             bail!(
@@ -48,6 +51,11 @@ pub fn execute(args: RunArgs) -> Result<()> {
         },
         max_tokens: args.max_tokens,
         probes: probes_for(args.record.is_some(), args.no_logit_lens),
+    };
+    // Metadata is taken now so the trace is stamped with the start of the recording.
+    let meta = match args.record {
+        Some(_) => Some(engine.trace_meta(&request, engine.prompt_tokens(&request)?)),
+        None => None,
     };
     let mut frames = Vec::new();
 
@@ -80,8 +88,7 @@ pub fn execute(args: RunArgs) -> Result<()> {
         }
     };
 
-    if let Some(path) = &args.record {
-        let meta = engine.trace_meta(&request, engine.prompt_tokens(&request)?);
+    if let (Some(path), Some(meta)) = (&args.record, meta) {
         let trace = Trace { meta, frames };
         trace
             .save(path)

@@ -18,7 +18,7 @@ pub struct TraceMeta {
     pub format_version: u16,
     /// Version of neurotop that recorded the trace.
     pub neurotop_version: String,
-    /// Recording time, milliseconds since the Unix epoch.
+    /// When recording started, in milliseconds since the Unix epoch.
     pub created_unix_ms: u64,
     /// The model that generated the trace.
     pub model: ModelInfo,
@@ -106,6 +106,11 @@ pub struct TokenText {
 }
 
 /// Everything recorded for one generated token.
+///
+/// The model state in [`TokenFrame::layers`] comes from the forward pass that *predicted* this
+/// token: its query is the previous token (at `position - 1`), so every attention target is a
+/// position `< position`. Map a target to text with `meta.prompt_tokens[p]` when
+/// `p < prompt_len`, otherwise `frames[p - prompt_len].token`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TokenFrame {
     /// Position of the token in the full sequence (prompt tokens come first).
@@ -186,6 +191,7 @@ pub struct Timing {
     pub forward_ms: f32,
     /// Reducing activations into this frame, in milliseconds.
     pub reduce_ms: f32,
-    /// Generation speed so far, in tokens per second.
+    /// Decoding speed over the most recent steps (a rolling window), in tokens per second;
+    /// `0.0` on the first frame, which also processed the whole prompt.
     pub tokens_per_sec: f32,
 }
