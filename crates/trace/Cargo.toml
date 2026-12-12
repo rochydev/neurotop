@@ -8,7 +8,20 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 
+[features]
+# Deterministic synthetic traces for tests in this and dependent crates (e.g. TUI snapshots).
+test-util = []
+
 [dependencies]
+postcard.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# Enables `test-util` for this crate's own integration tests.
+neurotop-trace = { path = ".", features = ["test-util"] }
+tempfile.workspace = true
 
 [lints]
 workspace = true
