@@ -71,6 +71,8 @@ pub struct App {
     /// Time spent waiting for the next frame to appear.
     waited: Duration,
     overlay: Option<Overlay>,
+    /// The chosen attention head, kept as chosen: [`App::head`] clamps it to the layer shown.
+    head: Option<usize>,
     colormap: Colormap,
     heat: Smoothed,
     quit: bool,
@@ -95,6 +97,7 @@ impl App {
             speed: options.speed.clamp(SPEED_RANGE.0, SPEED_RANGE.1),
             waited: Duration::ZERO,
             overlay: None,
+            head: None,
             colormap: Colormap::Viridis,
             heat: Smoothed::new(),
             quit: false,
@@ -224,7 +227,22 @@ impl App {
                     None => Some(Overlay::LayerDetail),
                 };
             }
-            Action::CloseOverlay => self.overlay = None,
+            Action::CloseOverlay if self.overlay.is_some() => self.overlay = None,
+            Action::CloseOverlay => self.head = None,
+            Action::NextHead => {
+                let n = self.n_heads();
+                self.head = match self.head() {
+                    None => (n > 0).then_some(0),
+                    Some(h) if h + 1 < n => Some(h + 1),
+                    Some(_) => None,
+                };
+            }
+            Action::PrevHead => {
+                self.head = match self.head() {
+                    None => self.n_heads().checked_sub(1),
+                    Some(h) => h.checked_sub(1),
+                };
+            }
             Action::SpeedUp if self.feed == Feed::Replay => {
                 self.speed = (self.speed * 2.0).min(SPEED_RANGE.1);
             }
@@ -292,6 +310,23 @@ impl App {
     #[must_use]
     pub fn layer_moved(&self) -> bool {
         self.layer_moved
+    }
+
+    /// The selected attention head, clamped to the heads of the selected layer; `None` when
+    /// no head is chosen or the layer has none.
+    #[must_use]
+    pub fn head(&self) -> Option<usize> {
+        let last = self.n_heads().checked_sub(1)?;
+        self.head.map(|h| h.min(last))
+    }
+
+    /// Heads of the selected layer in the selected frame (from the model metadata before the
+    /// first frame).
+    fn n_heads(&self) -> usize {
+        match self.selected.and_then(|i| self.session.frame(i)) {
+            Some(frame) => frame.layers.get(self.layer).map_or(0, |l| l.heads.len()),
+            None => usize::from(self.session.meta().model.n_heads),
+        }
     }
 
     /// The open popup, if any.
@@ -584,6 +619,69 @@ mod tests {
             app.update(Action::SpeedDown);
         }
         assert!((app.speed() - 1.0 / 16.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn head_selection_cycles_through_none() {
+        let mut app = app(3);
+        app.update(Action::Tick(LONG));
+        assert_eq!(app.head(), None);
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            app.update(Action::NextHead);
+            seen.push(app.head());
+        }
+        // The sample trace has 4 heads per layer.
+        assert_eq!(seen, [Some(0), Some(1), Some(2), Some(3), None]);
+        app.update(Action::PrevHead);
+        assert_eq!(app.head(), Some(3));
+        app.update(Action::PrevHead);
+        assert_eq!(app.head(), Some(2));
+    }
+
+    #[test]
+    fn esc_clears_the_head_after_closing_popups() {
+        let mut app = app(3);
+        app.update(Action::Tick(LONG));
+        app.update(Action::NextHead);
+        app.update(Action::ToggleLayerDetail);
+        app.update(Action::CloseOverlay);
+        assert_eq!((app.overlay(), app.head()), (None, Some(0)));
+        app.update(Action::CloseOverlay);
+        assert_eq!(app.head(), None);
+        assert!(!app.should_quit());
+    }
+
+    #[test]
+    fn head_index_is_clamped_on_a_layer_with_fewer_heads() {
+        let mut trace = sample_trace(2, 3);
+        for frame in &mut trace.frames {
+            frame.layers[0].heads.truncate(2);
+            frame.layers[2].heads.clear();
+        }
+        let mut app = App::new(Session::new(trace), ReplayOptions { speed: 1.0 });
+        app.update(Action::Tick(LONG));
+        while app.layer() > 1 {
+            app.update(Action::LayerUp);
+        }
+        for _ in 0..4 {
+            app.update(Action::NextHead);
+        }
+        assert_eq!(app.head(), Some(3));
+        app.update(Action::LayerUp);
+        assert_eq!(app.head(), Some(1));
+        app.update(Action::LayerDown);
+        assert_eq!(
+            app.head(),
+            Some(3),
+            "the choice survives a visit to a smaller layer"
+        );
+        app.update(Action::LayerDown);
+        assert_eq!(
+            app.head(),
+            None,
+            "a layer without heads has no head to select"
+        );
     }
 
     #[test]

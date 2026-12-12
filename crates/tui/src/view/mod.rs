@@ -28,10 +28,9 @@ use crate::text::printable;
 use crate::theme::palette;
 use crate::{App, Overlay};
 
-const KEYS: &str =
-    "space pause · n step · ←/→ token · ↑/↓ layer · enter neurons · +/- speed · c colors · q quit";
+const KEYS: &str = "space pause · n step · ←→ token · ↑↓ layer · tab head · ⏎ neurons · +/- speed · c colors · q quit";
 const LIVE_KEYS: &str =
-    "space pause · n step · ←/→ token · ↑/↓ layer · enter neurons · c colors · q quit";
+    "space pause · n step · ←→ token · ↑↓ layer · tab head · ⏎ neurons · c colors · q quit";
 
 /// Draws the whole interface for the current state.
 pub fn view(app: &App, frame: &mut Frame) {
@@ -115,4 +114,19 @@ fn too_small(frame: &mut Frame, area: Rect) {
             .style(Style::new().fg(palette::WARN).add_modifier(Modifier::BOLD)),
         line,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use unicode_width::UnicodeWidthStr;
+
+    use super::{KEYS, LIVE_KEYS};
+
+    /// A 100-column terminal leaves 98 columns inside the frame.
+    #[test]
+    fn key_bars_fit_a_100_column_terminal() {
+        assert!(KEYS.width() <= 98, "{}", KEYS.width());
+        assert!(LIVE_KEYS.width() <= 98, "{}", LIVE_KEYS.width());
+        assert!(KEYS.contains("tab head") && LIVE_KEYS.contains("tab head"));
+    }
 }

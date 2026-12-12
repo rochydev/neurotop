@@ -27,8 +27,12 @@ pub enum Action {
     LayerDown,
     /// Open or close the selected layer's neuron detail.
     ToggleLayerDetail,
-    /// Close any open popup.
+    /// Close any open popup; with none open, clear the head selection.
     CloseOverlay,
+    /// Select the next attention head (after the last one: none).
+    NextHead,
+    /// Select the previous attention head (before the first one: none).
+    PrevHead,
     /// Play twice as fast.
     SpeedUp,
     /// Play half as fast.
@@ -62,6 +66,8 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
         KeyCode::Down | KeyCode::Char('j') => Action::LayerDown,
         KeyCode::Enter => Action::ToggleLayerDetail,
         KeyCode::Esc => Action::CloseOverlay,
+        KeyCode::Tab => Action::NextHead,
+        KeyCode::BackTab => Action::PrevHead,
         KeyCode::Char('+' | '=') => Action::SpeedUp,
         KeyCode::Char('-') => Action::SpeedDown,
         KeyCode::Char('c') => Action::CycleColormap,
@@ -98,6 +104,21 @@ mod tests {
         let repeat =
             KeyEvent::new_with_kind(KeyCode::Left, KeyModifiers::NONE, KeyEventKind::Repeat);
         assert_eq!(action_for(repeat), Some(Action::PrevToken));
+    }
+
+    #[test]
+    fn tab_and_backtab_select_heads() {
+        assert_eq!(action_for(press(KeyCode::Tab)), Some(Action::NextHead));
+        let back_tab =
+            KeyEvent::new_with_kind(KeyCode::BackTab, KeyModifiers::SHIFT, KeyEventKind::Press);
+        assert_eq!(action_for(back_tab), Some(Action::PrevHead));
+        // AltGr arrives as Ctrl+Alt on Windows: chords never move the head.
+        let chord = KeyEvent::new_with_kind(
+            KeyCode::Tab,
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+            KeyEventKind::Press,
+        );
+        assert_eq!(action_for(chord), None);
     }
 
     #[test]

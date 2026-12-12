@@ -137,6 +137,45 @@ fn demo_200x56() {
 }
 
 #[test]
+fn demo_head_selected_140x42() {
+    let mut app = settled(demo(), 12);
+    for _ in 0..6 {
+        app.update(Action::NextHead);
+    }
+    assert_eq!(app.head(), Some(5));
+    let out = render(&app, 140, 42);
+    assert!(out.contains("· H05 ·"), "{out}");
+    insta::assert_snapshot!(out);
+}
+
+#[test]
+fn only_the_selected_head_label_is_reversed() {
+    let mut app = settled(demo(), 12);
+    let reversed_labels = |app: &App| -> Vec<String> {
+        let buffer = draw(app, 140, 42);
+        let n_heads = usize::from(app.session().meta().model.n_heads);
+        let attention = areas(buffer.area, n_heads).unwrap().attention;
+        let mut labels = Vec::new();
+        for y in attention.top()..attention.bottom() {
+            let label: String = (attention.left()..attention.right())
+                .map(|x| &buffer[(x, y)])
+                .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+                .map(ratatui::buffer::Cell::symbol)
+                .collect();
+            if !label.is_empty() {
+                labels.push(label);
+            }
+        }
+        labels
+    };
+    assert_eq!(reversed_labels(&app), Vec::<String>::new());
+    for _ in 0..6 {
+        app.update(Action::NextHead);
+    }
+    assert_eq!(reversed_labels(&app), ["H05"]);
+}
+
+#[test]
 fn demo_layer_detail_140x42() {
     let mut app = settled(demo(), 12);
     app.update(Action::ToggleLayerDetail);
