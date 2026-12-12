@@ -217,7 +217,7 @@ fn head_cell(
 
 /// The sink's grey: brighter for a heavier sink, never as bright as a lit target.
 #[must_use]
-pub fn sink_grey(weight: f32) -> Color {
+pub(super) fn sink_grey(weight: f32) -> Color {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,

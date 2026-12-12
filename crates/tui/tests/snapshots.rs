@@ -148,6 +148,53 @@ fn demo_head_selected_140x42() {
     insta::assert_snapshot!(out);
 }
 
+/// The text of the Output cells that have a background.
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper: 140x42 always has a layout"
+)]
+fn tinted_output_text(app: &App) -> String {
+    let buffer = draw(app, 140, 42);
+    let n_heads = usize::from(app.session().meta().model.n_heads);
+    let output = areas(buffer.area, n_heads).unwrap().output;
+    output
+        .positions()
+        .map(|p| &buffer[p])
+        .filter(|cell| cell.bg != ratatui::style::Color::Reset)
+        .map(ratatui::buffer::Cell::symbol)
+        .collect()
+}
+
+#[test]
+fn selected_head_tints_its_targets_in_the_output() {
+    let mut app = settled(demo(), 12);
+    for _ in 0..6 {
+        app.update(Action::NextHead);
+    }
+    let frame = app.session().frame(12).unwrap();
+    let head = &frame.layers[app.layer()].heads[5];
+    let mut expected: String = std::iter::once(0)
+        .filter(|_| head.sink > 0.0)
+        .chain(head.top.iter().map(|t| t.position))
+        .map(|p| app.session().token_text(p).unwrap().trim().to_owned())
+        .collect::<Vec<_>>()
+        .concat();
+    let mut tinted = tinted_output_text(&app).replace(' ', "");
+    let sorted = |s: &mut String| {
+        let mut chars: Vec<char> = s.chars().collect();
+        chars.sort_unstable();
+        *s = chars.into_iter().collect();
+    };
+    sorted(&mut expected);
+    sorted(&mut tinted);
+    assert_eq!(tinted, expected);
+}
+
+#[test]
+fn no_tint_without_a_selected_head() {
+    assert_eq!(tinted_output_text(&settled(demo(), 12)), "");
+}
+
 #[test]
 fn only_the_selected_head_label_is_reversed() {
     let mut app = settled(demo(), 12);

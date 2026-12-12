@@ -22,6 +22,16 @@ pub struct Session {
     layer_max: Vec<f32>,
 }
 
+/// A piece of the prompt as the Output panel shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptPiece {
+    /// Sequence position of the prompt token this text belongs to; `None` for text that is
+    /// not one token (the gap after a templated prompt, or a prompt that could not be matched).
+    pub position: Option<u32>,
+    /// The text.
+    pub text: String,
+}
+
 /// MLP activations of one frame as a layers × buckets grid of values in `[0, 1]`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HeatGrid {
@@ -146,6 +156,53 @@ impl Session {
         }
     }
 
+    /// The prompt as the Output panel shows it, token by token so attention can be drawn on it.
+    ///
+    /// A raw prompt (its tokens spell `meta.prompt`) gives one piece per token. A chat-templated
+    /// prompt gives only the tokens that overlap the user's text (the last place it appears),
+    /// cut to that text, then an untagged blank line. When the user's text cannot be found in
+    /// the tokens (e.g. a token decodes to part of a character), the prompt is one untagged
+    /// piece followed by the blank line.
+    #[must_use]
+    pub fn prompt_pieces(&self) -> Vec<PromptPiece> {
+        let meta = &self.trace.meta;
+        let joined: String = meta.prompt_tokens.iter().map(|t| t.text.as_str()).collect();
+        let positioned = |range: std::ops::Range<usize>| {
+            let mut pieces = Vec::new();
+            let mut start = 0;
+            for (position, token) in (0u32..).zip(&meta.prompt_tokens) {
+                let end = start + token.text.len();
+                let (from, to) = (start.max(range.start), end.min(range.end));
+                if from < to {
+                    pieces.push(PromptPiece {
+                        position: Some(position),
+                        text: joined[from..to].to_owned(),
+                    });
+                }
+                start = end;
+            }
+            pieces
+        };
+        if joined == meta.prompt {
+            return positioned(0..joined.len());
+        }
+        let gap = PromptPiece {
+            position: None,
+            text: "\n\n".to_owned(),
+        };
+        match joined.rfind(meta.prompt.as_str()) {
+            Some(at) => {
+                let mut pieces = positioned(at..at + meta.prompt.len());
+                pieces.push(gap);
+                pieces
+            }
+            None => vec![PromptPiece {
+                position: None,
+                text: format!("{}\n\n", meta.prompt),
+            }],
+        }
+    }
+
     /// Text of the token at `position` (prompt or visible generated token).
     #[must_use]
     pub fn token_text(&self, position: u32) -> Option<&str> {
@@ -237,6 +294,76 @@ mod tests {
     use neurotop_trace::{Candidate, LayerLens, TokenFrame, Trace};
 
     use super::*;
+
+    fn with_prompt(tokens: &[&str], prompt: &str) -> Session {
+        let mut trace = sample_trace(0, 3);
+        trace.meta.prompt = prompt.to_owned();
+        trace.meta.prompt_tokens = tokens
+            .iter()
+            .zip(0..)
+            .map(|(text, id)| neurotop_trace::TokenText {
+                id,
+                text: (*text).to_owned(),
+            })
+            .collect();
+        Session::new(trace)
+    }
+
+    fn piece(position: Option<u32>, text: &str) -> PromptPiece {
+        PromptPiece {
+            position,
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn raw_prompt_gives_one_piece_per_token() {
+        let s = with_prompt(&["The", " capital", " of"], "The capital of");
+        assert_eq!(
+            s.prompt_pieces(),
+            [
+                piece(Some(0), "The"),
+                piece(Some(1), " capital"),
+                piece(Some(2), " of")
+            ]
+        );
+    }
+
+    #[test]
+    fn templated_prompt_shows_only_the_user_text_with_positions() {
+        let tokens = [
+            "<|im_start|>",
+            "user",
+            "\n",
+            "Hi",
+            " there",
+            "<|im_end|>",
+            "\n",
+            "<|im_start|>",
+            "assistant",
+            "\n",
+        ];
+        assert_eq!(
+            with_prompt(&tokens, "Hi there").prompt_pieces(),
+            [
+                piece(Some(3), "Hi"),
+                piece(Some(4), " there"),
+                piece(None, "\n\n")
+            ]
+        );
+    }
+
+    #[test]
+    fn straddling_and_missing_prompts_degrade_gracefully() {
+        let straddling = with_prompt(&["<s>", "user", "\nHi", "</s>"], "Hi");
+        assert_eq!(
+            straddling.prompt_pieces(),
+            [piece(Some(2), "Hi"), piece(None, "\n\n")]
+        );
+        let missing = with_prompt(&["<s>", "H�", "</s>"], "Hé");
+        assert_eq!(missing.prompt_pieces(), [piece(None, "Hé\n\n")]);
+        assert_eq!(with_prompt(&[], "").prompt_pieces(), []);
+    }
 
     #[test]
     fn oversized_shapes_are_capped_when_the_session_opens() {

@@ -8,7 +8,9 @@
 pub mod session;
 pub mod text;
 
-pub use session::{HeatGrid, MAX_BUCKETS, MAX_LAYERS, MAX_LIST, Session, crystallization_layer};
+pub use session::{
+    HeatGrid, MAX_BUCKETS, MAX_LAYERS, MAX_LIST, PromptPiece, Session, crystallization_layer,
+};
 pub use text::{display_token, fit_width};
 pub mod action;
 pub mod anim;
