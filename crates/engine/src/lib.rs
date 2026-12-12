@@ -4,3 +4,11 @@
 //! and reduces the captured activations into compact, serialisable frames.
 
 #![warn(clippy::print_stdout, clippy::print_stderr)]
+
+pub mod device;
+pub mod error;
+pub mod source;
+
+pub use device::{DeviceKind, select_device};
+pub use error::EngineError;
+pub use source::{ModelFiles, resolve};
