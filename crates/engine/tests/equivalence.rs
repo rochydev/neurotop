@@ -110,9 +110,12 @@ fn smollm2_135m_logits_match_upstream() {
     let spread = logit_spread(&ours);
     assert!(spread > 1.0, "degenerate logits: max - min = {spread}");
 
-    for step in 0..=3 {
+    for step in 0..=4 {
         let diff = max_abs_diff(&ours, &theirs);
         assert!(diff < 1e-4, "step {step}: max |ours - upstream| = {diff}");
+        if step == 4 {
+            break;
+        }
         let next = argmax(&ours);
         assert_eq!(next, argmax(&theirs), "step {step}: greedy tokens differ");
         let index_pos = SMOL_PROMPT.len() + step;

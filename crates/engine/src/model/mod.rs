@@ -31,9 +31,11 @@ fn mmap_weights(
     device: &Device,
     dtype: DType,
 ) -> Result<VarBuilder<'static>, EngineError> {
-    // SAFETY: memory-mapping is sound as long as the file is not modified while mapped. The
-    // weights live in the Hugging Face cache or a user-provided model directory, which neurotop
-    // never writes to; this is the same contract candle's own examples rely on.
+    // SAFETY: memory-mapping is sound as long as the file is not modified while mapped. neurotop
+    // never rewrites a file it may have mapped: local model directories are only read, and Hub
+    // resolution serves files from the cache, downloading only files that are absent (see
+    // `source::resolve_hub`). Another program rewriting the file meanwhile (e.g. Python's
+    // `huggingface_hub`) is the residual risk candle's own examples accept as well.
     let vb = unsafe { VarBuilder::from_mmaped_safetensors(&[path], dtype, device)? };
     Ok(vb)
 }

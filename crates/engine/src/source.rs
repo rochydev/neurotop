@@ -27,6 +27,9 @@ pub struct ModelFiles {
 pub fn resolve(model: &str) -> Result<ModelFiles, EngineError> {
     let path = Path::new(model);
     if !model.is_empty() && path.exists() {
+        if !path.is_dir() {
+            return Err(EngineError::NotADirectory(path.to_path_buf()));
+        }
         return resolve_local(path);
     }
     let (owner, name) = parse_hub_id(model)?;
@@ -35,7 +38,11 @@ pub fn resolve(model: &str) -> Result<ModelFiles, EngineError> {
 
 /// Finds the model files in a local directory.
 pub fn resolve_local(dir: &Path) -> Result<ModelFiles, EngineError> {
-    let file = |name: &'static str| -> Result<PathBuf, EngineError> {
+    let id = dir.file_name().map_or_else(
+        || dir.display().to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    collect_files(id, |name| {
         let path = dir.join(name);
         if path.is_file() {
             Ok(path)
@@ -45,21 +52,26 @@ pub fn resolve_local(dir: &Path) -> Result<ModelFiles, EngineError> {
                 file: name,
             })
         }
-    };
-    let config = file(CONFIG)?;
-    let tokenizer = file(TOKENIZER)?;
-    let weights = file(WEIGHTS).map_err(|err| {
-        let index = dir.join(SHARD_INDEX);
-        if index.is_file() {
-            EngineError::ShardedUnsupported(index)
-        } else {
-            err
+    })
+}
+
+/// Fetches the model files through `fetch` in the cheapest order that fails early: the small
+/// `config.json` first (an unsupported architecture is rejected before anything else is fetched),
+/// then the tokenizer, and the weights last. Missing weights next to a shard index are reported
+/// as an unsupported sharded checkpoint.
+fn collect_files(
+    id: String,
+    mut fetch: impl FnMut(&'static str) -> Result<PathBuf, EngineError>,
+) -> Result<ModelFiles, EngineError> {
+    let config = fetch(CONFIG)?;
+    check_architecture(&std::fs::read_to_string(&config)?)?;
+    let tokenizer = fetch(TOKENIZER)?;
+    let weights = match fetch(WEIGHTS) {
+        Ok(weights) => weights,
+        Err(err) => {
+            return Err(fetch(SHARD_INDEX).map_or(err, EngineError::ShardedUnsupported));
         }
-    })?;
-    let id = dir.file_name().map_or_else(
-        || dir.display().to_string(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    };
     Ok(ModelFiles {
         id,
         config,
@@ -113,24 +125,19 @@ fn resolve_hub(id: &str, owner: &str, name: &str) -> Result<ModelFiles, EngineEr
     let repo = hf_hub::HFClientSync::new()
         .map_err(hub_error(CONFIG))?
         .model(owner, name);
-    let download = |file: &'static str| {
+    collect_files(id.to_owned(), |file| {
         let cached = repo
             .download_file()
             .filename(file)
             .local_files_only(true)
             .send();
-        cached.or_else(|_| {
+        cached.or_else(|err| {
+            tracing::debug!(file, %err, "not usable from the local cache; downloading");
             repo.download_file()
                 .filename(file)
                 .send()
                 .map_err(hub_error(file))
         })
-    };
-    Ok(ModelFiles {
-        id: id.to_owned(),
-        config: download(CONFIG)?,
-        tokenizer: download(TOKENIZER)?,
-        weights: download(WEIGHTS)?,
     })
 }
 
@@ -142,9 +149,111 @@ mod tests {
     fn dir_with(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         for file in files {
-            fs::write(dir.path().join(file), b"{}").unwrap();
+            let content = if *file == "config.json" {
+                LLAMA_CONFIG
+            } else {
+                "{}"
+            };
+            fs::write(dir.path().join(file), content).unwrap();
         }
         dir
+    }
+
+    const LLAMA_CONFIG: &str = r#"{"model_type":"llama"}"#;
+
+    /// A fake file source: serves `files` from a temp dir and records every request.
+    struct FakeSource {
+        dir: tempfile::TempDir,
+        requested: Vec<&'static str>,
+    }
+
+    impl FakeSource {
+        fn new(files: &[(&str, &str)]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, content) in files {
+                fs::write(dir.path().join(name), content).unwrap();
+            }
+            Self {
+                dir,
+                requested: Vec::new(),
+            }
+        }
+
+        fn fetch(&mut self, file: &'static str) -> Result<PathBuf, EngineError> {
+            self.requested.push(file);
+            let path = self.dir.path().join(file);
+            if path.is_file() {
+                Ok(path)
+            } else {
+                Err(EngineError::Hub {
+                    model: "a/b".into(),
+                    file,
+                    reason: "404".into(),
+                })
+            }
+        }
+    }
+
+    #[test]
+    fn wrong_architecture_is_rejected_before_fetching_anything_else() {
+        let mut source = FakeSource::new(&[
+            ("config.json", r#"{"model_type":"gpt2"}"#),
+            ("tokenizer.json", "{}"),
+            ("model.safetensors", "{}"),
+        ]);
+        let err = collect_files("a/b".into(), |file| source.fetch(file)).unwrap_err();
+        assert!(
+            matches!(err, EngineError::UnsupportedArchitecture(_)),
+            "{err:?}"
+        );
+        assert_eq!(source.requested, ["config.json"]);
+    }
+
+    #[test]
+    fn missing_weights_with_a_shard_index_report_sharding() {
+        let mut source = FakeSource::new(&[
+            ("config.json", LLAMA_CONFIG),
+            ("tokenizer.json", "{}"),
+            ("model.safetensors.index.json", "{}"),
+        ]);
+        let err = collect_files("a/b".into(), |file| source.fetch(file)).unwrap_err();
+        assert!(matches!(err, EngineError::ShardedUnsupported(_)), "{err:?}");
+    }
+
+    #[test]
+    fn missing_weights_without_index_keep_the_original_error() {
+        let mut source =
+            FakeSource::new(&[("config.json", LLAMA_CONFIG), ("tokenizer.json", "{}")]);
+        let err = collect_files("a/b".into(), |file| source.fetch(file)).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                EngineError::Hub {
+                    file: "model.safetensors",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn local_dir_with_a_non_llama_config_is_rejected() {
+        let dir = dir_with(&["tokenizer.json", "model.safetensors"]);
+        fs::write(dir.path().join("config.json"), r#"{"model_type":"qwen2"}"#).unwrap();
+        let err = resolve_local(dir.path()).unwrap_err();
+        assert!(
+            matches!(err, EngineError::UnsupportedArchitecture(_)),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_is_not_a_model_directory() {
+        let dir = dir_with(&["config.json"]);
+        let file = dir.path().join("config.json");
+        let err = resolve(file.to_str().unwrap()).unwrap_err();
+        assert!(matches!(err, EngineError::NotADirectory(_)), "{err:?}");
     }
 
     #[test]

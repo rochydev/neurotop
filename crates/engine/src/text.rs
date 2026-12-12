@@ -124,6 +124,21 @@ pub struct TextStream {
 }
 
 impl TextStream {
+    /// Starts a stream after `context` (normally the last prompt token), which is decoded but
+    /// never emitted. SentencePiece decoders drop the leading space of the first token they
+    /// decode; with context, the first generated token is no longer first and keeps its space.
+    pub fn with_context(decoder: &impl Decode, context: &[u32]) -> Result<Self, EngineError> {
+        let text = decoder.decode(context)?;
+        if text.ends_with('\u{FFFD}') {
+            // An incomplete character would misalign every later suffix; go without context.
+            return Ok(Self::default());
+        }
+        Ok(Self {
+            ids: context.to_vec(),
+            emitted: text.len(),
+        })
+    }
+
     /// Adds a token and returns the newly completed text (possibly empty).
     pub fn push(&mut self, decoder: &impl Decode, id: u32) -> Result<String, EngineError> {
         self.ids.push(id);
@@ -166,6 +181,33 @@ mod tests {
             let bytes: Vec<u8> = ids.iter().flat_map(|id| self.0[id].clone()).collect();
             Ok(String::from_utf8_lossy(&bytes).into_owned())
         }
+    }
+
+    /// Mimics SentencePiece decoders (Metaspace, TinyLlama's `Strip`): the first decoded
+    /// token loses its leading space.
+    struct SentencePieceDecoder(HashMap<u32, &'static str>);
+
+    impl Decode for SentencePieceDecoder {
+        fn decode(&self, ids: &[u32]) -> Result<String, EngineError> {
+            let text: String = ids.iter().map(|id| self.0[id]).collect();
+            Ok(text.strip_prefix(' ').unwrap_or(&text).to_owned())
+        }
+    }
+
+    #[test]
+    fn context_keeps_the_leading_space_of_the_first_generated_token() {
+        let decoder = SentencePieceDecoder(HashMap::from([(1, " is"), (2, " Paris"), (3, ".")]));
+        let mut stream = TextStream::with_context(&decoder, &[1]).unwrap();
+        assert_eq!(stream.push(&decoder, 2).unwrap(), " Paris");
+        assert_eq!(stream.push(&decoder, 3).unwrap(), ".");
+    }
+
+    #[test]
+    fn context_ending_mid_character_is_ignored() {
+        // The prompt ends in the first byte of "é"; that byte must not swallow generated text.
+        let decoder = FakeDecoder::new(&[(1, &[0xC3]), (2, b"ok")]);
+        let mut stream = TextStream::with_context(&decoder, &[1]).unwrap();
+        assert_eq!(stream.push(&decoder, 2).unwrap(), "ok");
     }
 
     fn stream_all(decoder: &FakeDecoder, ids: &[u32]) -> Vec<String> {

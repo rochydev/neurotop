@@ -12,6 +12,9 @@ pub enum EngineError {
         "`{0}` is neither a local model directory nor a Hugging Face model id like `owner/name`"
     )]
     InvalidModelId(String),
+    /// `--model` points at a file; a model is a directory.
+    #[error("`{}` is a file; pass the model directory that contains it", .0.display())]
+    NotADirectory(PathBuf),
     /// A local model directory lacks a required file.
     #[error("`{file}` not found in model directory `{}`", dir.display())]
     MissingFile {
@@ -32,7 +35,8 @@ pub enum EngineError {
     /// Downloading from the Hugging Face Hub failed.
     #[error(
         "could not download `{file}` from the Hugging Face Hub for `{model}` (check the model id \
-         and your connection; gated or private models need `HF_TOKEN`): {reason}"
+         and your connection; gated or private models need `HF_TOKEN`; for a local model, \
+         check that the directory exists): {reason}"
     )]
     Hub {
         /// The Hub model id.
@@ -54,7 +58,10 @@ pub enum EngineError {
     #[error("the prompt is empty")]
     EmptyPrompt,
     /// Prompt plus requested tokens exceed the model's context window.
-    #[error("prompt and generation need {needed} positions but the model supports at most {max}")]
+    #[error(
+        "prompt and generation need {needed} positions but the model supports at most {max}; \
+         generate fewer tokens or shorten the prompt"
+    )]
     ContextTooLong {
         /// Positions needed (prompt tokens + max new tokens).
         needed: usize,

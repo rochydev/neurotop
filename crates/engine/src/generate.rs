@@ -148,12 +148,16 @@ impl Engine {
             req.max_tokens,
             self.config.max_position_embeddings,
         )?;
-        let stop_ids = self.stop_ids(template);
+        let stop_ids = stop_ids(self.config.eos_token_id.as_ref(), template, |token| {
+            self.tokenizer.token_id(token)
+        });
         tracing::debug!(prompt_tokens = prompt_ids.len(), ?req.sampling, "generation started");
 
         let mut cache = Cache::new(true, self.dtype, &self.config, &self.device)?;
         let mut sampler = Sampler::new(req.sampling);
-        let mut stream = TextStream::default();
+        // `check_context` guarantees a non-empty prompt.
+        let mut stream =
+            TextStream::with_context(&self.tokenizer, &prompt_ids[prompt_ids.len() - 1..])?;
         let start = Instant::now();
         let mut input = prompt_ids.clone();
         let mut index_pos = 0;
@@ -195,20 +199,61 @@ impl Engine {
             stop,
         })
     }
+}
 
-    /// EOS ids from `config.json` plus the template's end-of-turn tokens.
-    fn stop_ids(&self, template: ChatTemplate) -> HashSet<u32> {
-        let mut ids: HashSet<u32> = match &self.config.eos_token_id {
-            Some(LlamaEosToks::Single(id)) => HashSet::from([*id]),
-            Some(LlamaEosToks::Multiple(ids)) => ids.iter().copied().collect(),
-            None => HashSet::new(),
-        };
-        ids.extend(
-            template
-                .extra_stop_tokens()
-                .iter()
-                .filter_map(|t| self.tokenizer.token_id(t)),
+/// End-of-text tokens of the supported families (SmolLM2, TinyLlama, Llama 3). Base models emit
+/// them between documents; the config's `eos_token_id` often names a different (chat) token.
+const END_OF_TEXT_TOKENS: [&str; 3] = ["<|endoftext|>", "</s>", "<|end_of_text|>"];
+
+/// Token ids that end generation: the config's EOS ids, the template's end-of-turn tokens and
+/// any end-of-text token the vocabulary has.
+fn stop_ids(
+    config_eos: Option<&LlamaEosToks>,
+    template: ChatTemplate,
+    token_id: impl Fn(&str) -> Option<u32>,
+) -> HashSet<u32> {
+    let mut ids: HashSet<u32> = match config_eos {
+        Some(LlamaEosToks::Single(id)) => HashSet::from([*id]),
+        Some(LlamaEosToks::Multiple(ids)) => ids.iter().copied().collect(),
+        None => HashSet::new(),
+    };
+    let named = template
+        .extra_stop_tokens()
+        .iter()
+        .chain(&END_OF_TEXT_TOKENS);
+    ids.extend(named.filter_map(|token| token_id(token)));
+    ids
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn vocab(token: &str) -> Option<u32> {
+        match token {
+            "<|endoftext|>" => Some(0),
+            "<|im_end|>" => Some(2),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn raw_mode_stops_at_the_end_of_text_token() {
+        let ids = stop_ids(Some(&LlamaEosToks::Single(2)), ChatTemplate::Raw, vocab);
+        assert_eq!(ids, HashSet::from([0, 2]));
+    }
+
+    #[test]
+    fn stop_ids_merge_config_template_and_end_of_text() {
+        let ids = stop_ids(
+            Some(&LlamaEosToks::Multiple(vec![7, 8])),
+            ChatTemplate::ChatMl,
+            vocab,
         );
-        ids
+        assert_eq!(ids, HashSet::from([0, 2, 7, 8]));
+        assert_eq!(
+            stop_ids(None, ChatTemplate::Llama3, |_| None),
+            HashSet::new()
+        );
     }
 }

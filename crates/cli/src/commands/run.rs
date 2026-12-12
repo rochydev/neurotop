@@ -24,8 +24,9 @@ pub fn execute(args: RunArgs) -> Result<()> {
     }
     let seed = args.seed.unwrap_or_else(seed_from_clock);
 
-    eprintln!("Loading {} on {:?}…", args.model, args.device);
-    let engine = Engine::load(&args.model, args.device.into())
+    let device = neurotop_engine::DeviceKind::from(args.device);
+    eprintln!("Loading {} on {device}…", args.model);
+    let engine = Engine::load(&args.model, device)
         .with_context(|| format!("could not load model `{}`", args.model))?;
     let request = GenerateRequest {
         prompt,
@@ -51,6 +52,10 @@ pub fn execute(args: RunArgs) -> Result<()> {
                 ControlFlow::Break(())
             }
         }
+    });
+    let summary = summary.inspect_err(|_| {
+        // Keep the error message off the line of partially generated text.
+        let _ = writeln!(stdout);
     })?;
     match write_error {
         // `neurotop run … | head` closing the pipe early is not an error.
