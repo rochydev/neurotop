@@ -224,13 +224,8 @@ impl App {
                 self.following = false;
             }
             Action::LastToken => self.following = true,
-            Action::LayerUp if self.overlay == Some(Overlay::Help) => {
-                self.help_scroll = self.help_scroll.saturating_sub(1);
-            }
-            Action::LayerDown if self.overlay == Some(Overlay::Help) => {
-                let last = crate::view::help_items().len().saturating_sub(1);
-                self.help_scroll = (self.help_scroll + 1).min(last);
-            }
+            Action::LayerUp if self.overlay == Some(Overlay::Help) => self.scroll_help(-1),
+            Action::LayerDown if self.overlay == Some(Overlay::Help) => self.scroll_help(1),
             Action::LayerUp => {
                 self.layer = self.layer.saturating_sub(1);
                 self.layer_moved = true;
@@ -239,21 +234,8 @@ impl App {
                 self.layer = (self.layer + 1).min(self.session.n_layers().saturating_sub(1));
                 self.layer_moved = true;
             }
-            Action::ToggleLayerDetail => {
-                self.overlay = match self.overlay {
-                    Some(Overlay::LayerDetail) => None,
-                    _ => Some(Overlay::LayerDetail),
-                };
-            }
-            Action::ToggleHelp => {
-                self.overlay = match self.overlay {
-                    Some(Overlay::Help) => None,
-                    _ => {
-                        self.help_scroll = 0;
-                        Some(Overlay::Help)
-                    }
-                };
-            }
+            Action::ToggleLayerDetail => self.toggle_overlay(Overlay::LayerDetail),
+            Action::ToggleHelp => self.toggle_overlay(Overlay::Help),
             Action::CloseOverlay if self.overlay.is_some() => self.overlay = None,
             Action::CloseOverlay => self.head = None,
             Action::NextHead => {
@@ -281,6 +263,22 @@ impl App {
             Action::Quit => self.quit = true,
         }
         self.sync_selection();
+    }
+
+    /// Opens `overlay` (replacing any other; help opens at the top), or closes it if open.
+    fn toggle_overlay(&mut self, overlay: Overlay) {
+        if self.overlay == Some(overlay) {
+            self.overlay = None;
+        } else {
+            self.help_scroll = 0;
+            self.overlay = Some(overlay);
+        }
+    }
+
+    /// Moves the help by `step` items, within the list.
+    fn scroll_help(&mut self, step: isize) {
+        let last = crate::view::help_items().len().saturating_sub(1);
+        self.help_scroll = self.help_scroll.saturating_add_signed(step).min(last);
     }
 
     fn tick(&mut self, dt: Duration) {
