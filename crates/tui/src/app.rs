@@ -20,6 +20,10 @@ pub enum Overlay {
 
 /// The whole state of the interface.
 #[derive(Debug, Clone)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "following, paused, quit and layer_moved are independent flags, not one state machine"
+)]
 pub struct App {
     session: Session,
     selected: Option<usize>,
@@ -33,6 +37,8 @@ pub struct App {
     colormap: Colormap,
     heat: Smoothed,
     quit: bool,
+    /// Whether the user has picked a layer; until then the lens keeps the crystallization in view.
+    layer_moved: bool,
 }
 
 impl App {
@@ -52,6 +58,7 @@ impl App {
             colormap: Colormap::Viridis,
             heat: Smoothed::new(),
             quit: false,
+            layer_moved: false,
         };
         app.sync_selection();
         app
@@ -79,9 +86,13 @@ impl App {
                 self.following = false;
             }
             Action::LastToken => self.following = true,
-            Action::LayerUp => self.layer = self.layer.saturating_sub(1),
+            Action::LayerUp => {
+                self.layer = self.layer.saturating_sub(1);
+                self.layer_moved = true;
+            }
             Action::LayerDown => {
                 self.layer = (self.layer + 1).min(self.session.n_layers().saturating_sub(1));
+                self.layer_moved = true;
             }
             Action::ToggleLayerDetail => {
                 self.overlay = match self.overlay {
@@ -146,6 +157,12 @@ impl App {
     #[must_use]
     pub fn layer(&self) -> usize {
         self.layer
+    }
+
+    /// Whether the user has moved the layer selection since the replay started.
+    #[must_use]
+    pub fn layer_moved(&self) -> bool {
+        self.layer_moved
     }
 
     /// The open popup, if any.

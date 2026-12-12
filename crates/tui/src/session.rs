@@ -2,6 +2,15 @@
 
 use neurotop_trace::{Timing, TokenFrame, Trace, TraceMeta};
 
+/// Most layers a session keeps per frame. Real models have tens; the cap bounds the memory and
+/// per-frame work a crafted trace can demand (an allocation failure aborts without restoring the
+/// terminal).
+pub const MAX_LAYERS: usize = 256;
+/// Most MLP buckets kept per layer (traces record 128 by default).
+pub const MAX_BUCKETS: usize = 1024;
+/// Most entries kept in every other per-frame list: candidates, neurons, heads, lens, targets.
+pub const MAX_LIST: usize = 256;
+
 /// A trace whose frames become visible over time (replay now, live generation later).
 ///
 /// All frames stay in memory so the user can travel back to any token of the session.
@@ -27,7 +36,8 @@ pub struct HeatGrid {
 impl Session {
     /// A session where no frame is visible yet.
     #[must_use]
-    pub fn new(trace: Trace) -> Self {
+    pub fn new(mut trace: Trace) -> Self {
+        trace.frames.iter_mut().for_each(cap_shapes);
         Self {
             trace,
             revealed: 0,
@@ -110,7 +120,7 @@ impl Session {
         let recorded = self.trace.frames.iter().map(|f| f.layers.len()).max();
         match recorded {
             Some(n) if n > 0 => n,
-            _ => usize::from(self.trace.meta.model.n_layers),
+            _ => usize::from(self.trace.meta.model.n_layers).min(MAX_LAYERS),
         }
     }
 
@@ -182,12 +192,50 @@ pub fn crystallization_layer(frame: &TokenFrame) -> Option<usize> {
     })
 }
 
+/// Truncates every list of `frame` to the session caps.
+fn cap_shapes(frame: &mut TokenFrame) {
+    frame.candidates.truncate(MAX_LIST);
+    frame.layers.truncate(MAX_LAYERS);
+    for layer in &mut frame.layers {
+        layer.mlp_buckets.truncate(MAX_BUCKETS);
+        layer.top_neurons.truncate(MAX_LIST);
+        layer.heads.truncate(MAX_LIST);
+        for head in &mut layer.heads {
+            head.top.truncate(MAX_LIST);
+        }
+        if let Some(lens) = &mut layer.lens {
+            lens.truncate(MAX_LIST);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use neurotop_trace::sample_trace;
     use neurotop_trace::{Candidate, TokenFrame, Trace};
 
     use super::*;
+
+    #[test]
+    fn oversized_shapes_are_capped_when_the_session_opens() {
+        let mut trace = sample_trace(2, 3);
+        let mut wide = trace.frames[0].layers[0].clone();
+        wide.mlp_buckets = vec![1.0; MAX_BUCKETS + 500];
+        wide.top_neurons = vec![wide.top_neurons[0]; MAX_LIST + 1];
+        trace.frames[0].layers = vec![wide; MAX_LAYERS + 300];
+        trace.frames[0].candidates = vec![trace.frames[0].candidates[0].clone(); MAX_LIST + 1];
+        let s = Session::fully_revealed(trace);
+        let grid = s.heat_grid(0);
+        assert_eq!((grid.rows, grid.cols), (MAX_LAYERS, MAX_BUCKETS));
+        assert_eq!(s.n_layers(), MAX_LAYERS);
+        let frame = s.frame(0).unwrap();
+        assert_eq!(frame.candidates.len(), MAX_LIST);
+        assert_eq!(frame.layers[0].top_neurons.len(), MAX_LIST);
+
+        let mut empty = sample_trace(0, 3);
+        empty.meta.model.n_layers = u16::MAX;
+        assert_eq!(Session::new(empty).n_layers(), MAX_LAYERS);
+    }
 
     #[test]
     fn reveal_caps_at_total_and_hides_unrevealed_frames() {

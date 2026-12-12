@@ -236,3 +236,26 @@ fn inconsistent_traces_render_without_panicking() {
         draw(&app, 120, 40);
     }
 }
+
+#[test]
+fn crystallization_is_visible_at_120x30_until_the_layer_moves() {
+    let trace = demo();
+    let crystal: Vec<Option<usize>> = trace
+        .frames
+        .iter()
+        .map(neurotop_tui::crystallization_layer)
+        .collect();
+    for (k, layer) in crystal.iter().enumerate().take(16) {
+        let Some(layer) = layer else { continue };
+        let out = render(&settled(trace.clone(), k), 120, 30);
+        let label = format!("★L{layer:02}");
+        assert!(out.contains(&label), "frame {k}: {label} missing\n{out}");
+    }
+    // Once the user picks a layer, the lens keeps that layer in view instead.
+    let mut app = settled(trace, 12);
+    for _ in 0..12 {
+        app.update(Action::LayerUp);
+    }
+    let out = render(&app, 120, 30);
+    assert!(out.contains(&format!("▸ L{:02}", app.layer())), "{out}");
+}
