@@ -329,6 +329,65 @@ mod tests {
         assert!(err.contains("speed must be between"), "{err}");
     }
 
+    /// Splits a shell command line into words, honouring double quotes (enough for the README).
+    fn shell_words(line: &str) -> Vec<String> {
+        let mut words = Vec::new();
+        let mut word = String::new();
+        let mut quoted = false;
+        let mut started = false;
+        for c in line.chars() {
+            match c {
+                '"' => {
+                    quoted = !quoted;
+                    started = true;
+                }
+                c if c.is_whitespace() && !quoted => {
+                    if started {
+                        words.push(std::mem::take(&mut word));
+                        started = false;
+                    }
+                }
+                c => {
+                    word.push(c);
+                    started = true;
+                }
+            }
+        }
+        if started {
+            words.push(word);
+        }
+        words
+    }
+
+    #[test]
+    fn readme_commands_parse() {
+        let dir = env!("CARGO_MANIFEST_DIR");
+        // In the repository, and inside the packaged crate (cargo copies the README there).
+        let readme = std::fs::read_to_string(format!("{dir}/../../README.md"))
+            .or_else(|_| std::fs::read_to_string(format!("{dir}/README.md")))
+            .expect("README.md");
+        let mut in_sh = false;
+        let mut checked = 0;
+        for line in readme.lines() {
+            if line.starts_with("```") {
+                in_sh = line == "```sh";
+                continue;
+            }
+            let line = line.trim();
+            if in_sh && line.starts_with("neurotop ") {
+                let words = shell_words(line);
+                if let Err(err) = Cli::try_parse_from(&words) {
+                    panic!("README command does not parse: {line}\n{err}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(
+            checked >= 8,
+            "only {checked} neurotop commands in the README"
+        );
+    }
+
     #[test]
     fn usage_names_the_binary_without_extension() {
         let mut cmd = Cli::command();
