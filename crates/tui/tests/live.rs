@@ -133,6 +133,42 @@ fn prompt_with_hostile_text_never_draws_control_characters() {
     }
 }
 
+/// Key presses as a Windows console delivers a paste: one per character, Enter for a line break.
+fn burst(text: &str) -> Vec<KeyEvent> {
+    text.chars()
+        .map(|c| match c {
+            '\n' => key(KeyCode::Enter),
+            '\t' => key(KeyCode::Tab),
+            c => key(KeyCode::Char(c)),
+        })
+        .collect()
+}
+
+#[test]
+fn a_burst_of_keys_on_the_prompt_is_a_paste() {
+    let mut app = LiveApp::new(options(None, false));
+    app.on_keys(&burst("Explain:\nquick\tsort"));
+    assert!(!app.should_quit());
+    assert_eq!(app.take_commands(), Vec::<LiveCommand>::new());
+    app.on_keys(&[key(KeyCode::Enter)]);
+    assert_eq!(
+        app.take_commands(),
+        [LiveCommand::Generate {
+            prompt: "Explain: quick sort".to_owned()
+        }]
+    );
+
+    // Typing a word and Enter fast enough to land in one batch still submits.
+    let mut typed = LiveApp::new(options(None, false));
+    typed.on_keys(&burst("hi\n"));
+    assert_eq!(
+        typed.take_commands(),
+        [LiveCommand::Generate {
+            prompt: "hi".to_owned()
+        }]
+    );
+}
+
 #[test]
 fn generation_starts_with_the_submitted_prompt() {
     let mut app = LiveApp::new(options(None, false));

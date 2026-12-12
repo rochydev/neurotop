@@ -168,8 +168,15 @@ struct Gate {
 impl Gate {
     fn apply(&mut self, command: &LiveCommand) {
         match command {
-            LiveCommand::Run => self.paused = false,
-            LiveCommand::Pause => self.paused = true,
+            // Steps still pending belong to the step mode being left.
+            LiveCommand::Run => {
+                self.paused = false;
+                self.credits = 0;
+            }
+            LiveCommand::Pause => {
+                self.paused = true;
+                self.credits = 0;
+            }
             LiveCommand::Step => {
                 self.paused = true;
                 self.credits += 1;
@@ -259,6 +266,30 @@ mod tests {
         assert_eq!(gate.turn(&rx), Turn::Go);
         tx.send(LiveCommand::Stop).unwrap();
         assert_eq!(gate.turn(&rx), Turn::Stop);
+    }
+
+    #[test]
+    fn run_and_pause_drop_unspent_steps() {
+        let mut gate = Gate::default();
+        let (tx, rx) = queued(&[
+            LiveCommand::Pause,
+            LiveCommand::Step,
+            LiveCommand::Step,
+            LiveCommand::Step,
+        ]);
+        assert_eq!(gate.turn(&rx), Turn::Go);
+        tx.send(LiveCommand::Run).unwrap();
+        assert_eq!(gate.turn(&rx), Turn::Go);
+        tx.send(LiveCommand::Pause).unwrap();
+        // Paused with no step pending: the turn must wait for the next command, not spend the
+        // two steps left over from before Run.
+        let late = tx.clone();
+        let stopper = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            late.send(LiveCommand::Stop).unwrap();
+        });
+        assert_eq!(gate.turn(&rx), Turn::Stop);
+        stopper.join().unwrap();
     }
 
     fn tiny_worker(

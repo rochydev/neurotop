@@ -139,6 +139,50 @@ impl LiveApp {
         }
     }
 
+    /// Keys that arrived together. On the prompt box, a burst of several characters is a paste
+    /// (Windows delivers pastes as key presses): line breaks inside it become spaces instead of
+    /// submitting, and only an Enter that ends the burst submits.
+    pub fn on_keys(&mut self, keys: &[KeyEvent]) {
+        let presses: Vec<KeyEvent> = keys
+            .iter()
+            .filter(|key| key.kind != KeyEventKind::Release)
+            .copied()
+            .collect();
+        let editing = self.dashboard.is_none()
+            && self.error.is_none()
+            && matches!(self.prompt, Prompt::Editing(_));
+        let text_only = presses.iter().all(|key| {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            let altgr = ctrl && key.modifiers.contains(KeyModifiers::ALT);
+            match key.code {
+                KeyCode::Char(_) => !ctrl || altgr,
+                KeyCode::Enter | KeyCode::Tab => true,
+                _ => false,
+            }
+        });
+        if !(editing && text_only && presses.len() > 1) {
+            for key in presses {
+                self.on_key(key);
+            }
+            return;
+        }
+        let (body, submit) = match presses.split_last() {
+            Some((last, body)) if last.code == KeyCode::Enter => (body, true),
+            _ => (presses.as_slice(), false),
+        };
+        let text: String = body
+            .iter()
+            .map(|key| match key.code {
+                KeyCode::Char(c) => c,
+                _ => ' ',
+            })
+            .collect();
+        self.on_paste(&text);
+        if submit {
+            self.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        }
+    }
+
     /// Pasted text, for the prompt box.
     pub fn on_paste(&mut self, text: &str) {
         if let (Prompt::Editing(input), None) = (&mut self.prompt, &self.dashboard) {

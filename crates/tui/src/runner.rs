@@ -7,12 +7,12 @@ use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use neurotop_trace::Trace;
-use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEvent,
-};
+use ratatui::crossterm::event::{self, Event, KeyEvent};
+#[cfg(not(windows))]
+use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::live::{LiveCommand, LiveEvent, WORKER_THREAD};
+use crate::live::{LiveCommand, LiveEvent};
 use crate::shell::{LiveApp, LiveOptions, LiveOutcome};
 use crate::{Action, App, ReplayOptions, Session, TuiError, action_for, view, view_live};
 
@@ -43,7 +43,7 @@ pub fn run_replay(trace: Trace, options: ReplayOptions) -> Result<(), TuiError> 
 ///
 /// The inference thread is never joined: it may still be busy (a long prompt) when the user
 /// quits, and it stops on its own once `commands` is dropped. A panic in that thread (named
-/// [`WORKER_THREAD`]) is logged instead of tearing the terminal down under the running UI.
+/// [`WORKER_THREAD`](crate::live::WORKER_THREAD)) is logged instead of tearing the terminal down under the running UI.
 ///
 /// # Errors
 /// [`TuiError::NotATerminal`] if stdout is redirected, [`TuiError::Io`] if the terminal fails.
@@ -82,8 +82,10 @@ struct RestoreOnDrop;
 
 impl RestoreOnDrop {
     fn new() -> Self {
-        // Best effort: the legacy Windows console has no bracketed paste, and pasting then
-        // arrives as key presses.
+        // Windows consoles deliver a paste as key presses (crossterm reads input records, not
+        // escape sequences), and asking for bracketed paste there could turn the paste markers
+        // into an Esc key. Pastes on Windows are recognised as key bursts instead.
+        #[cfg(not(windows))]
         if let Err(error) = ratatui::crossterm::execute!(std::io::stdout(), EnableBracketedPaste) {
             tracing::debug!(%error, "bracketed paste unavailable");
         }
@@ -93,14 +95,10 @@ impl RestoreOnDrop {
 
 impl Drop for RestoreOnDrop {
     fn drop(&mut self) {
+        #[cfg(not(windows))]
         let _ = ratatui::crossterm::execute!(std::io::stdout(), DisableBracketedPaste);
         ratatui::restore();
     }
-}
-
-/// Whether a panic on the thread called `name` must stay off the terminal.
-fn is_worker_thread(name: Option<&str>) -> bool {
-    name == Some(WORKER_THREAD)
 }
 
 type Hook = Box<dyn Fn(&PanicHookInfo<'_>) + Send + Sync + 'static>;
@@ -122,13 +120,19 @@ impl Drop for HookGuard {
     }
 }
 
-/// Wraps the current panic hook (ratatui's, which restores the terminal): a panic on the
-/// inference thread is only logged; any other runs the previous hook.
+/// Wraps the current panic hook (ratatui's, which restores the terminal) so that only a panic
+/// on the calling (UI) thread runs it. A panic anywhere else (the inference thread named
+/// [`WORKER_THREAD`](crate::live::WORKER_THREAD), candle's compute pool, hf-hub's download runtime) is only logged: the
+/// UI keeps the terminal and shows the inference thread's end as a failure.
 fn install_worker_hook() -> HookGuard {
+    let ui = std::thread::current().id();
     let previous: Arc<Hook> = Arc::new(std::panic::take_hook());
     let chained = Arc::clone(&previous);
     std::panic::set_hook(Box::new(move |info| {
-        if is_worker_thread(std::thread::current().name()) {
+        let thread = std::thread::current();
+        if thread.id() == ui {
+            chained(info);
+        } else {
             let message = info
                 .payload()
                 .downcast_ref::<&str>()
@@ -136,9 +140,13 @@ fn install_worker_hook() -> HookGuard {
                 .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
                 .unwrap_or("non-string panic payload");
             let location = info.location().map(ToString::to_string).unwrap_or_default();
-            tracing::error!(message, location, "the inference thread panicked");
-        } else {
-            chained(info);
+            let name = thread.name().unwrap_or("unnamed");
+            tracing::error!(
+                message,
+                location,
+                thread = name,
+                "a background thread panicked"
+            );
         }
     }));
     HookGuard { previous }
@@ -147,6 +155,12 @@ fn install_worker_hook() -> HookGuard {
 /// What the event loop drives: the replay [`App`] or a live session.
 trait Program {
     fn on_key(&mut self, key: KeyEvent);
+    /// Keys that arrived together, in order.
+    fn on_keys(&mut self, keys: &[KeyEvent]) {
+        for key in keys {
+            self.on_key(*key);
+        }
+    }
     fn on_paste(&mut self, _text: &str) {}
     fn tick(&mut self, dt: Duration);
     fn draw(&self, frame: &mut Frame);
@@ -197,6 +211,10 @@ struct Live {
 impl Program for Live {
     fn on_key(&mut self, key: KeyEvent) {
         self.app.on_key(key);
+    }
+
+    fn on_keys(&mut self, keys: &[KeyEvent]) {
+        self.app.on_keys(keys);
     }
 
     fn on_paste(&mut self, text: &str) {
@@ -269,24 +287,33 @@ fn event_loop(terminal: &mut DefaultTerminal, program: &mut impl Program) -> Res
             program.patience()
         };
         if event::poll(timeout)? {
-            match event::read()? {
-                Event::Key(key) => {
-                    program.on_key(key);
-                    dirty = true;
+            // Everything already queued is handled as one batch: a paste on Windows arrives as
+            // a burst of key presses, and drawing once per key would lag behind it.
+            let mut keys = Vec::new();
+            loop {
+                match event::read()? {
+                    Event::Key(key) => keys.push(key),
+                    Event::Paste(text) => {
+                        program.on_keys(&std::mem::take(&mut keys));
+                        program.on_paste(&text);
+                    }
+                    Event::Resize(..) => {}
+                    _ => continue,
                 }
-                Event::Paste(text) => {
-                    program.on_paste(&text);
-                    dirty = true;
+                dirty = true;
+                if !event::poll(Duration::ZERO)? {
+                    break;
                 }
-                Event::Resize(..) => dirty = true,
-                _ => {}
             }
+            program.on_keys(&keys);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::live::{LiveEvent, WORKER_THREAD};
     use crate::shell::LiveOptions;
@@ -305,11 +332,35 @@ mod tests {
         );
     }
 
+    /// Tests that replace the global panic hook must not overlap.
+    static HOOK_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
-    fn only_the_worker_thread_is_kept_off_the_terminal() {
-        assert!(is_worker_thread(Some(WORKER_THREAD)));
-        assert!(!is_worker_thread(Some("main")));
-        assert!(!is_worker_thread(None));
+    fn only_the_ui_thread_restores_the_terminal() {
+        let _serial = HOOK_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let restores = Arc::new(AtomicUsize::new(0));
+        let harness = std::panic::take_hook();
+        let counter = Arc::clone(&restores);
+        // Stands in for ratatui's hook, which restores the terminal.
+        std::panic::set_hook(Box::new(move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }));
+        let guard = install_worker_hook();
+        // An unnamed helper thread (candle's rayon pool, hf-hub's runtime) and the worker.
+        assert!(std::thread::spawn(|| panic!("helper")).join().is_err());
+        let worker = std::thread::Builder::new()
+            .name(WORKER_THREAD.to_owned())
+            .spawn(|| panic!("worker"))
+            .unwrap();
+        assert!(worker.join().is_err());
+        assert_eq!(restores.load(Ordering::SeqCst), 0);
+        // The UI thread itself.
+        assert!(std::panic::catch_unwind(|| panic!("ui")).is_err());
+        assert_eq!(restores.load(Ordering::SeqCst), 1);
+        drop(guard);
+        std::panic::set_hook(harness);
     }
 
     #[test]
@@ -332,6 +383,9 @@ mod tests {
 
     #[test]
     fn a_panicking_worker_prints_nothing_and_disconnects() {
+        let _serial = HOOK_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let guard = install_worker_hook();
         let (sender, events) = std::sync::mpsc::channel::<LiveEvent>();
         let worker = std::thread::Builder::new()
