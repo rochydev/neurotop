@@ -30,5 +30,5 @@ pub mod runner;
 pub mod shell;
 
 pub use error::TuiError;
-pub use runner::run_replay;
+pub use runner::{run_live, run_replay};
 pub use shell::{LiveApp, LiveOptions, LiveOutcome};

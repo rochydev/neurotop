@@ -12,6 +12,7 @@ authors.workspace = true
 neurotop-trace.workspace = true
 ratatui.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
