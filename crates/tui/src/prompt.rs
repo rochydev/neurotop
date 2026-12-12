@@ -11,6 +11,8 @@ pub const MAX_PROMPT_CHARS: usize = 4000;
 pub struct PromptInput {
     text: String,
     cursor: usize,
+    /// Characters in `text`, kept as it changes so a long paste stays linear.
+    chars: usize,
 }
 
 /// What a key press did to the prompt.
@@ -65,11 +67,13 @@ impl PromptInput {
                 if let Some(c) = self.text[..self.cursor].chars().next_back() {
                     self.cursor -= c.len_utf8();
                     self.text.remove(self.cursor);
+                    self.chars -= 1;
                 }
             }
             KeyCode::Delete => {
                 if self.cursor < self.text.len() {
                     self.text.remove(self.cursor);
+                    self.chars -= 1;
                 }
             }
             KeyCode::Left => {
@@ -128,22 +132,33 @@ impl PromptInput {
     /// Inserts pasted text at the cursor: line breaks and tabs become spaces, other control
     /// characters are dropped.
     pub fn paste(&mut self, text: &str) {
-        for c in text.replace("\r\n", "\n").chars() {
-            self.insert(if matches!(c, '\r' | '\n' | '\t') {
-                ' '
-            } else {
-                c
-            });
-        }
+        let room = MAX_PROMPT_CHARS.saturating_sub(self.chars);
+        let clean: String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| {
+                if matches!(c, '\r' | '\n' | '\t') {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .filter(|c| !c.is_control())
+            .take(room)
+            .collect();
+        self.text.insert_str(self.cursor, &clean);
+        self.cursor += clean.len();
+        self.chars += clean.chars().count();
     }
 
     /// Inserts `c` at the cursor unless it is a control character or the prompt is full.
     fn insert(&mut self, c: char) {
-        if c.is_control() || self.text.chars().count() >= MAX_PROMPT_CHARS {
+        if c.is_control() || self.chars >= MAX_PROMPT_CHARS {
             return;
         }
         self.text.insert(self.cursor, c);
         self.cursor += c.len_utf8();
+        self.chars += 1;
     }
 }
 
@@ -237,6 +252,28 @@ mod tests {
         input.paste("a\r\nb\tc\x1b[31m\u{7}d");
         assert_eq!(input.text(), "a b c[31md");
         assert_eq!(input.cursor_width(), 10);
+    }
+
+    #[test]
+    fn a_large_paste_is_accepted_up_to_the_limit() {
+        let mut input = PromptInput::new();
+        input.paste("ab");
+        input.handle_key(press(KeyCode::Left));
+        input.paste(&"é".repeat(5000));
+        assert_eq!(input.text().chars().count(), MAX_PROMPT_CHARS);
+        assert!(input.text().starts_with("aé") && input.text().ends_with("éb"));
+        // The cursor sits after the last pasted character, before "b".
+        assert_eq!(input.cursor_width(), MAX_PROMPT_CHARS - 1);
+        input.handle_key(press(KeyCode::Backspace));
+        input.handle_key(press(KeyCode::Char('x')));
+        assert_eq!(input.text().chars().count(), MAX_PROMPT_CHARS);
+        input.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(input.text().chars().count(), MAX_PROMPT_CHARS);
+        assert!(
+            input.text().ends_with("éxb"),
+            "{}",
+            &input.text()[input.text().len() - 8..]
+        );
     }
 
     #[test]

@@ -64,6 +64,8 @@ enum Feed {
         stepping: bool,
         /// Generation has ended; nothing more will arrive.
         finished: bool,
+        /// A step was asked for and its token has not arrived yet.
+        step_pending: bool,
     },
 }
 
@@ -166,6 +168,7 @@ impl App {
         app.feed = Feed::Live {
             stepping: step,
             finished: false,
+            step_pending: false,
         };
         app.paused = step;
         app
@@ -173,6 +176,9 @@ impl App {
 
     /// Adds a frame that just arrived from the model.
     pub fn push_frame(&mut self, frame: neurotop_trace::TokenFrame) {
+        if let Feed::Live { step_pending, .. } = &mut self.feed {
+            *step_pending = false;
+        }
         self.session.push(frame);
         self.sync_selection();
     }
@@ -215,37 +221,61 @@ impl App {
         }
     }
 
+    /// Space: pause or resume the replay, or tell the inference thread to run or pause.
+    fn toggle_pause(&mut self) {
+        match &mut self.feed {
+            Feed::Replay => self.paused = !self.paused,
+            Feed::Live { finished: true, .. } => {}
+            Feed::Live {
+                stepping,
+                step_pending,
+                ..
+            } => {
+                self.paused = !self.paused;
+                *stepping = false;
+                // Running or pausing drops a step the inference thread has not taken.
+                *step_pending = false;
+                self.outbox.push(if self.paused {
+                    LiveCommand::Pause
+                } else {
+                    LiveCommand::Run
+                });
+            }
+        }
+    }
+
+    /// `n`: one more token, then stay paused.
+    fn step(&mut self) {
+        match &mut self.feed {
+            Feed::Replay => {
+                self.paused = true;
+                self.waited = Duration::ZERO;
+                self.session.reveal(self.session.revealed() + 1);
+            }
+            Feed::Live { finished: true, .. } => {}
+            Feed::Live {
+                stepping,
+                step_pending,
+                ..
+            } => {
+                self.paused = true;
+                *stepping = true;
+                // One token at a time: a held key must not queue a run of steps.
+                if !*step_pending {
+                    *step_pending = true;
+                    self.outbox.push(LiveCommand::Step);
+                }
+            }
+        }
+    }
+
     /// Applies one action.
     pub fn update(&mut self, action: Action) {
         let last = self.session.revealed().checked_sub(1);
         match action {
             Action::Tick(dt) => self.tick(dt),
-            Action::TogglePause => match &mut self.feed {
-                Feed::Replay => self.paused = !self.paused,
-                Feed::Live { finished: true, .. } => {}
-                Feed::Live { stepping, .. } => {
-                    self.paused = !self.paused;
-                    *stepping = false;
-                    self.outbox.push(if self.paused {
-                        LiveCommand::Pause
-                    } else {
-                        LiveCommand::Run
-                    });
-                }
-            },
-            Action::Step => match &mut self.feed {
-                Feed::Replay => {
-                    self.paused = true;
-                    self.waited = Duration::ZERO;
-                    self.session.reveal(self.session.revealed() + 1);
-                }
-                Feed::Live { finished: true, .. } => {}
-                Feed::Live { stepping, .. } => {
-                    self.paused = true;
-                    *stepping = true;
-                    self.outbox.push(LiveCommand::Step);
-                }
-            },
+            Action::TogglePause => self.toggle_pause(),
+            Action::Step => self.step(),
             Action::PrevToken => {
                 self.selected = self.selected.map(|s| s.saturating_sub(1));
                 self.following = false;
@@ -473,7 +503,9 @@ impl App {
     /// When false the event loop can sleep until a key arrives.
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        (!self.paused && !self.has_ended()) || !self.heat.is_settled()
+        let playing = matches!(self.feed, Feed::Replay) && !self.paused && !self.has_ended();
+        // Live frames arrive as events, which redraw on their own: only easing needs frames.
+        playing || !self.heat.is_settled()
     }
 }
 
@@ -546,7 +578,7 @@ mod tests {
         let (mut app, _) = live(false);
         app.update(Action::Step);
         app.update(Action::Step);
-        assert_eq!(app.take_commands(), [LiveCommand::Step, LiveCommand::Step]);
+        assert_eq!(app.take_commands(), [LiveCommand::Step]);
         assert_eq!(app.mode(), Mode::Step);
         assert!(!app.is_animating());
         app.update(Action::TogglePause);
@@ -554,6 +586,37 @@ mod tests {
             (app.take_commands(), app.mode()),
             (vec![LiveCommand::Run], Mode::Live)
         );
+    }
+
+    #[test]
+    fn holding_n_queues_one_step() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+        let (mut app, frames) = live(true);
+        let n = |kind| KeyEvent::new_with_kind(KeyCode::Char('n'), KeyModifiers::NONE, kind);
+        let mut keys = vec![n(KeyEventKind::Press)];
+        // Windows reports a held key as repeated presses; other terminals as repeats.
+        keys.extend((0..5).map(|_| n(KeyEventKind::Repeat)));
+        keys.extend((0..5).map(|_| n(KeyEventKind::Press)));
+        for key in keys {
+            if let Some(action) = crate::action_for(key) {
+                app.update(action);
+            }
+        }
+        assert_eq!(app.take_commands(), [LiveCommand::Step]);
+        app.push_frame(frames[0].clone());
+        app.update(Action::Step);
+        assert_eq!(app.take_commands(), [LiveCommand::Step]);
+    }
+
+    #[test]
+    fn idle_live_app_stops_animating() {
+        let (mut app, frames) = live(false);
+        app.push_frame(frames[0].clone());
+        assert_eq!(app.mode(), Mode::Live);
+        app.update(Action::Tick(LONG));
+        assert!(!app.is_animating());
+        app.push_frame(frames[1].clone());
+        assert!(app.is_animating(), "a new frame eases in");
     }
 
     #[test]

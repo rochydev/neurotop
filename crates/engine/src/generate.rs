@@ -210,8 +210,17 @@ impl Engine {
     }
 
     /// The tokens the model will see for `req`: the prompt with its chat template applied.
+    ///
+    /// # Errors
+    /// The same prompt errors as [`Engine::generate`] (empty, or too long for the context),
+    /// so a caller can report them before generation starts.
     pub fn prompt_tokens(&self, req: &GenerateRequest) -> Result<Vec<TokenText>, EngineError> {
         let (_, ids) = self.encode_prompt(req)?;
+        check_context(
+            ids.len(),
+            req.max_tokens,
+            self.config.max_position_embeddings,
+        )?;
         let texts = self.tokenizer.stream_texts(&ids)?;
         Ok(ids
             .into_iter()

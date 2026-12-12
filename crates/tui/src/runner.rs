@@ -41,14 +41,16 @@ pub fn run_replay(trace: Trace, options: ReplayOptions) -> Result<(), TuiError> 
 }
 
 /// Runs a live session in the terminal until the user quits: `commands` go to the inference
-/// thread, `events` come from it. Returns what was generated and any failure.
+/// thread, `events` come from it. Returns what was generated and any failure, including a
+/// terminal failure during the session (in [`LiveOutcome::terminal_error`]).
 ///
 /// The inference thread is never joined: it may still be busy (a long prompt) when the user
 /// quits, and it stops on its own once `commands` is dropped. A panic in that thread (named
 /// [`WORKER_THREAD`](crate::live::WORKER_THREAD)) is logged instead of tearing the terminal down under the running UI.
 ///
 /// # Errors
-/// [`TuiError::NotATerminal`] if stdout is redirected, [`TuiError::Io`] if the terminal fails.
+/// [`TuiError::NotATerminal`] if stdout is redirected, [`TuiError::Io`] if the terminal cannot
+/// be set up; nothing has been generated then.
 pub fn run_live(
     options: LiveOptions,
     commands: Sender<LiveCommand>,
@@ -68,7 +70,9 @@ pub fn run_live(
     let result = event_loop(&mut terminal, &mut program, color);
     drop(hook);
     drop(restore);
-    result.map(|()| program.app.into_outcome())
+    let mut outcome = program.app.into_outcome();
+    outcome.terminal_error = result.err().map(|error| error.to_string());
+    Ok(outcome)
 }
 
 fn ensure_terminal(stdout_is_terminal: bool) -> Result<(), TuiError> {

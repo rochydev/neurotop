@@ -72,6 +72,8 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
     }
     Some(match key.code {
         KeyCode::Char(' ') => Action::TogglePause,
+        // A held `n` must not generate a run of tokens.
+        KeyCode::Char('n') if key.kind == KeyEventKind::Repeat => return None,
         KeyCode::Char('n') => Action::Step,
         KeyCode::Left | KeyCode::Char('h') => Action::PrevToken,
         KeyCode::Right | KeyCode::Char('l') => Action::NextToken,

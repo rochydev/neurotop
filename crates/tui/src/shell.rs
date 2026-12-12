@@ -39,6 +39,9 @@ pub struct LiveOutcome {
     pub trace: Option<Trace>,
     /// The failure shown to the user, if any.
     pub error: Option<String>,
+    /// The terminal failed during the session (drawing or reading input); what was generated
+    /// until then is still in `trace`.
+    pub terminal_error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +292,7 @@ impl LiveApp {
         LiveOutcome {
             trace: self.dashboard.map(|app| app.into_session().into_trace()),
             error: self.error,
+            terminal_error: None,
         }
     }
 

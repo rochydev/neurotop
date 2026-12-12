@@ -247,6 +247,31 @@ fn tiny_frames_follow_the_reduce_config() {
 }
 
 #[test]
+fn over_long_prompt_fails_before_started() {
+    let engine = common::tiny_engine();
+    // The tiny model has 64 positions.
+    let req = request("t3 t4", true, 0.0, 1, 63);
+    assert!(matches!(
+        engine.prompt_tokens(&req),
+        Err(EngineError::ContextTooLong {
+            needed: 65,
+            max: 64
+        })
+    ));
+    let empty = request("", true, 0.0, 1, 4);
+    assert!(matches!(
+        engine.prompt_tokens(&empty),
+        Err(EngineError::EmptyPrompt)
+    ));
+    let mut called = false;
+    let result = engine.generate(&req, |_| {
+        called = true;
+        ControlFlow::Continue(())
+    });
+    assert!(result.is_err() && !called);
+}
+
+#[test]
 fn tiny_trace_meta_describes_model_prompt_and_settings() {
     let engine = common::tiny_engine();
     let req = traced(request("t3 t14 t15", true, 0.5, 9, 4), true);

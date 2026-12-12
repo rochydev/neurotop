@@ -10,8 +10,8 @@ use neurotop_engine::frame::ReduceConfig;
 use neurotop_engine::generate::{Engine, GenerateRequest};
 use neurotop_engine::sampling::SamplingParams;
 use neurotop_trace::Trace;
-use neurotop_tui::LiveOptions;
 use neurotop_tui::color::ColorMode;
+use neurotop_tui::{LiveOptions, LiveOutcome};
 
 use crate::args::RunArgs;
 use crate::worker::{self, WorkerSettings};
@@ -21,12 +21,24 @@ use crate::worker::{self, WorkerSettings};
 pub fn execute(args: RunArgs, color: ColorMode) -> Result<()> {
     check_record_path(args.record.as_deref())?;
     if args.plain || !std::io::stdout().is_terminal() {
+        for warning in plain_warnings(&args) {
+            eprintln!("warning: {warning}");
+        }
         let Some(prompt) = args.prompt.clone() else {
             bail!("`--prompt` is required with `--plain` or when stdout is not a terminal");
         };
         return plain(&args, prompt);
     }
     live(args, color)
+}
+
+/// Flags that do nothing in plain mode.
+fn plain_warnings(args: &RunArgs) -> Vec<&'static str> {
+    let mut warnings = Vec::new();
+    if args.step {
+        warnings.push("--step has no effect with --plain");
+    }
+    warnings
 }
 
 /// Fails before loading the model and generating, not after, if the recording cannot be saved.
@@ -75,27 +87,43 @@ fn live(args: RunArgs, color: ColorMode) -> Result<()> {
     };
     let outcome = neurotop_tui::run_live(options, commands, events)?;
     // The terminal is restored by now: these lines land on the normal screen.
-    if let Some(path) = &args.record
-        && let Some(frames) = save_recording(path, outcome.trace)?
-    {
-        eprintln!("Recorded {frames} frames to {}", path.display());
-    }
-    if let Some(error) = outcome.error {
-        bail!(error);
-    }
+    finish_live(outcome, args.record.as_deref(), |path, trace| {
+        trace
+            .save(path)
+            .with_context(|| format!("could not save trace `{}`", path.display()))
+    })?;
     tracing::info!(seed, "live session ended");
     Ok(())
 }
 
-/// Saves `trace` to `path` if it has at least one frame; returns how many were saved.
-fn save_recording(path: &Path, trace: Option<Trace>) -> Result<Option<usize>> {
-    let Some(trace) = trace.filter(|trace| !trace.frames.is_empty()) else {
-        return Ok(None);
-    };
-    trace
-        .save(path)
-        .with_context(|| format!("could not save trace `{}`", path.display()))?;
-    Ok(Some(trace.frames.len()))
+/// Ends a live session: saves what was generated when recording (even after a failure), then
+/// reports every failure — terminal, generation and saving — none hiding another.
+fn finish_live(
+    outcome: LiveOutcome,
+    record: Option<&Path>,
+    save: impl FnOnce(&Path, &Trace) -> Result<()>,
+) -> Result<()> {
+    let mut failures: Vec<String> = outcome
+        .terminal_error
+        .into_iter()
+        .chain(outcome.error)
+        .collect();
+    let trace = outcome.trace.filter(|trace| !trace.frames.is_empty());
+    if let (Some(path), Some(trace)) = (record, trace) {
+        match save(path, &trace) {
+            Ok(()) => eprintln!(
+                "Recorded {} frames to {}",
+                trace.frames.len(),
+                path.display()
+            ),
+            Err(error) => failures.push(format!("{error:#}")),
+        }
+    }
+    match failures.as_slice() {
+        [] => Ok(()),
+        [one] => bail!("{one}"),
+        many => bail!("{}", many.join("\nalso: ")),
+    }
 }
 
 /// M1's plain mode: text streamed to stdout, progress and summary lines to stderr.
@@ -209,21 +237,79 @@ fn seed_from_clock() -> u64 {
 mod tests {
     use super::*;
 
+    fn outcome(frames: usize, error: Option<&str>, terminal: Option<&str>) -> LiveOutcome {
+        let mut trace = neurotop_trace::sample_trace(frames, 2);
+        trace.frames.truncate(frames);
+        LiveOutcome {
+            trace: Some(trace),
+            error: error.map(str::to_owned),
+            terminal_error: terminal.map(str::to_owned),
+        }
+    }
+
     #[test]
-    fn recording_is_saved_only_with_frames() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("t.ntrace");
-        assert_eq!(save_recording(&path, None).unwrap(), None);
-        let mut trace = neurotop_trace::sample_trace(3, 2);
-        let empty = Trace {
-            meta: trace.meta.clone(),
-            frames: Vec::new(),
+    fn frames_are_saved_when_the_ui_fails() {
+        let mut saved = None;
+        let result = finish_live(
+            outcome(3, None, Some("terminal error: gone")),
+            Some(Path::new("t.ntrace")),
+            |_, trace| {
+                saved = Some(trace.frames.len());
+                Ok(())
+            },
+        );
+        assert_eq!(saved, Some(3));
+        let message = format!("{:#}", result.unwrap_err());
+        assert!(message.contains("terminal error: gone"), "{message}");
+    }
+
+    #[test]
+    fn a_save_failure_does_not_hide_the_ui_error() {
+        let result = finish_live(
+            outcome(
+                2,
+                Some("generation failed: boom"),
+                Some("terminal error: gone"),
+            ),
+            Some(Path::new("t.ntrace")),
+            |_, _| anyhow::bail!("disk full"),
+        );
+        let message = format!("{:#}", result.unwrap_err());
+        for part in [
+            "terminal error: gone",
+            "generation failed: boom",
+            "disk full",
+        ] {
+            assert!(message.contains(part), "{part} missing from: {message}");
+        }
+    }
+
+    #[test]
+    fn a_clean_session_with_nothing_to_record_succeeds() {
+        let result = finish_live(
+            outcome(0, None, None),
+            Some(Path::new("t.ntrace")),
+            |_, _| panic!("nothing to save"),
+        );
+        assert!(result.is_ok());
+        assert!(finish_live(outcome(2, None, None), None, |_, _| panic!("not recording")).is_ok());
+    }
+
+    #[test]
+    fn step_with_plain_warns() {
+        let args = |extra: &[&str]| {
+            let mut all = vec!["neurotop", "run", "--prompt", "x"];
+            all.extend_from_slice(extra);
+            match <crate::args::Cli as clap::Parser>::parse_from(all).command {
+                crate::args::Command::Run(args) => args,
+                _ => unreachable!(),
+            }
         };
-        assert_eq!(save_recording(&path, Some(empty)).unwrap(), None);
-        assert!(!path.exists());
-        trace.frames.truncate(3);
-        assert_eq!(save_recording(&path, Some(trace.clone())).unwrap(), Some(3));
-        assert_eq!(Trace::load(&path).unwrap(), trace);
+        assert_eq!(
+            plain_warnings(&args(&["--plain", "--step"])),
+            ["--step has no effect with --plain"]
+        );
+        assert_eq!(plain_warnings(&args(&["--plain"])), [] as [&str; 0]);
     }
 
     #[test]

@@ -399,6 +399,26 @@ mod tests {
     }
 
     #[test]
+    fn worker_reports_failure_before_started() {
+        // 2 prompt tokens + 63 would need 65 of the tiny model's 64 positions.
+        let (_dir, commands, events) = tiny_worker(63);
+        assert!(matches!(next(&events), LiveEvent::Loaded { .. }));
+        commands.send(generate("t3 t4")).unwrap();
+        let LiveEvent::Failed { message } = next(&events) else {
+            panic!("expected Failed before Started");
+        };
+        assert!(message.contains("65"), "{message}");
+        // Nothing follows: the worker is done (its channel closes) and never says Started.
+        assert!(
+            matches!(
+                events.recv_timeout(SILENCE),
+                Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected)
+            ),
+            "an event followed Failed"
+        );
+    }
+
+    #[test]
     fn worker_reports_load_errors() {
         let dir = tempfile::tempdir().unwrap();
         let (_commands, events) = spawn(WorkerSettings {
