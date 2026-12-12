@@ -10,5 +10,13 @@ pub mod text;
 
 pub use session::{HeatGrid, Session, crystallization_layer};
 pub use text::{display_token, fit_width};
+pub mod action;
+pub mod anim;
+pub mod app;
 pub mod draw;
+pub mod playback;
 pub mod theme;
+
+pub use action::{Action, action_for};
+pub use app::{App, Overlay};
+pub use playback::{ReplayOptions, frame_delay};

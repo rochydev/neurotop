@@ -1,6 +1,6 @@
 //! A trace being played: which frames are visible yet, and lookups the panels need.
 
-use neurotop_trace::{TokenFrame, Trace, TraceMeta};
+use neurotop_trace::{Timing, TokenFrame, Trace, TraceMeta};
 
 /// A trace whose frames become visible over time (replay now, live generation later).
 ///
@@ -84,6 +84,12 @@ impl Session {
             }
         }
         self.revealed = self.revealed.max(target);
+    }
+
+    /// Recorded timing of the next frame to reveal, if any is left.
+    #[must_use]
+    pub fn next_timing(&self) -> Option<&Timing> {
+        self.trace.frames.get(self.revealed).map(|f| &f.timing)
     }
 
     /// Frame `index` if it is visible.

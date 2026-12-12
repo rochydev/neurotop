@@ -1,0 +1,131 @@
+//! Everything that can change the app's state, and the key bindings that produce it.
+
+use std::time::Duration;
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+/// A change to the app's state. Produced by keys ([`action_for`]) and by the clock (`Tick`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    /// Time passed: advance playback and animations.
+    Tick(Duration),
+    /// Pause or resume playback.
+    TogglePause,
+    /// Select the previous token.
+    PrevToken,
+    /// Select the next token (past the newest one: follow new tokens again).
+    NextToken,
+    /// Select the first generated token.
+    FirstToken,
+    /// Select the newest token and follow new ones.
+    LastToken,
+    /// Select the layer above (towards L00).
+    LayerUp,
+    /// Select the layer below.
+    LayerDown,
+    /// Open or close the selected layer's neuron detail.
+    ToggleLayerDetail,
+    /// Close any open popup.
+    CloseOverlay,
+    /// Play twice as fast.
+    SpeedUp,
+    /// Play half as fast.
+    SpeedDown,
+    /// Switch to the next colormap.
+    CycleColormap,
+    /// Leave the app.
+    Quit,
+}
+
+/// The action bound to `key`, if any.
+///
+/// Only presses and auto-repeats count: Windows reports key releases too, and acting on them
+/// would run every action twice.
+#[must_use]
+pub fn action_for(key: KeyEvent) -> Option<Action> {
+    if key.kind == KeyEventKind::Release {
+        return None;
+    }
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return (key.code == KeyCode::Char('c')).then_some(Action::Quit);
+    }
+    Some(match key.code {
+        KeyCode::Char(' ') => Action::TogglePause,
+        KeyCode::Left | KeyCode::Char('h') => Action::PrevToken,
+        KeyCode::Right | KeyCode::Char('l') => Action::NextToken,
+        KeyCode::Home | KeyCode::Char('g') => Action::FirstToken,
+        KeyCode::End | KeyCode::Char('G') => Action::LastToken,
+        KeyCode::Up | KeyCode::Char('k') => Action::LayerUp,
+        KeyCode::Down | KeyCode::Char('j') => Action::LayerDown,
+        KeyCode::Enter => Action::ToggleLayerDetail,
+        KeyCode::Esc => Action::CloseOverlay,
+        KeyCode::Char('+' | '=') => Action::SpeedUp,
+        KeyCode::Char('-') => Action::SpeedDown,
+        KeyCode::Char('c') => Action::CycleColormap,
+        KeyCode::Char('q') => Action::Quit,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    use super::*;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press)
+    }
+
+    #[test]
+    fn release_events_are_ignored() {
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Char('q'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        );
+        assert_eq!(action_for(release), None);
+        assert_eq!(action_for(press(KeyCode::Char('q'))), Some(Action::Quit));
+        let repeat =
+            KeyEvent::new_with_kind(KeyCode::Left, KeyModifiers::NONE, KeyEventKind::Repeat);
+        assert_eq!(action_for(repeat), Some(Action::PrevToken));
+    }
+
+    #[test]
+    fn key_table() {
+        for (code, action) in [
+            (KeyCode::Char(' '), Action::TogglePause),
+            (KeyCode::Left, Action::PrevToken),
+            (KeyCode::Char('h'), Action::PrevToken),
+            (KeyCode::Right, Action::NextToken),
+            (KeyCode::Char('l'), Action::NextToken),
+            (KeyCode::Home, Action::FirstToken),
+            (KeyCode::Char('g'), Action::FirstToken),
+            (KeyCode::End, Action::LastToken),
+            (KeyCode::Char('G'), Action::LastToken),
+            (KeyCode::Up, Action::LayerUp),
+            (KeyCode::Char('k'), Action::LayerUp),
+            (KeyCode::Down, Action::LayerDown),
+            (KeyCode::Char('j'), Action::LayerDown),
+            (KeyCode::Enter, Action::ToggleLayerDetail),
+            (KeyCode::Esc, Action::CloseOverlay),
+            (KeyCode::Char('+'), Action::SpeedUp),
+            (KeyCode::Char('='), Action::SpeedUp),
+            (KeyCode::Char('-'), Action::SpeedDown),
+            (KeyCode::Char('c'), Action::CycleColormap),
+        ] {
+            assert_eq!(action_for(press(code)), Some(action), "{code:?}");
+        }
+        assert_eq!(action_for(press(KeyCode::Char('x'))), None);
+    }
+
+    #[test]
+    fn ctrl_c_quits_instead_of_cycling_colours() {
+        let ctrl_c = KeyEvent::new_with_kind(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        assert_eq!(action_for(ctrl_c), Some(Action::Quit));
+    }
+}
