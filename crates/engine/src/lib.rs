@@ -8,6 +8,7 @@
 pub mod device;
 pub mod error;
 pub mod model;
+pub mod sampling;
 pub mod source;
 
 pub use device::{DeviceKind, select_device};

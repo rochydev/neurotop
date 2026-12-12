@@ -2077,6 +2077,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "hf-hub",
+ "rand 0.10.5",
  "serde",
  "serde_json",
  "tempfile",
