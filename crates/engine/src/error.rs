@@ -30,7 +30,10 @@ pub enum EngineError {
     #[error("unsupported architecture `{0}`: neurotop currently supports Llama-family models only")]
     UnsupportedArchitecture(String),
     /// Downloading from the Hugging Face Hub failed.
-    #[error("could not download `{file}` from the Hugging Face Hub for `{model}`: {reason}")]
+    #[error(
+        "could not download `{file}` from the Hugging Face Hub for `{model}` (check the model id \
+         and your connection; gated or private models need `HF_TOKEN`): {reason}"
+    )]
     Hub {
         /// The Hub model id.
         model: String,
@@ -47,6 +50,9 @@ pub enum EngineError {
         /// Why it is unavailable.
         reason: String,
     },
+    /// The prompt produced no tokens.
+    #[error("the prompt is empty")]
+    EmptyPrompt,
     /// Prompt plus requested tokens exceed the model's context window.
     #[error("prompt and generation need {needed} positions but the model supports at most {max}")]
     ContextTooLong {

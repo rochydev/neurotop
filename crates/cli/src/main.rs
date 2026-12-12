@@ -1,6 +1,7 @@
 //! `neurotop` command-line entry point.
 
 mod args;
+mod commands;
 mod logging;
 
 use anyhow::Result;
@@ -20,13 +21,9 @@ fn main() -> Result<()> {
 }
 
 /// Runs one subcommand to completion.
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "the real subcommands (M1+) move their arguments out of `command`"
-)]
 fn dispatch(command: Command) -> Result<()> {
     let (name, milestone) = match command {
-        Command::Run(_) => ("run", "M1"),
+        Command::Run(args) => return commands::run::execute(args),
         Command::Export(_) => ("export", "M2"),
         Command::Bench(_) => ("bench", "M2"),
         Command::Replay(_) => ("replay", "M3"),
@@ -49,10 +46,6 @@ mod tests {
     fn unimplemented_commands_name_their_milestone() {
         for (args, expected) in [
             (
-                &["run"][..],
-                "`neurotop run` is not implemented yet (planned for milestone M1)",
-            ),
-            (
                 &["export", "a.ntrace", "--json", "a.json"][..],
                 "milestone M2",
             ),
@@ -63,5 +56,28 @@ mod tests {
             let err = dispatch(command(args)).unwrap_err().to_string();
             assert!(err.contains(expected), "{args:?}: {err}");
         }
+    }
+
+    #[test]
+    fn run_without_prompt_explains_that_interactive_input_comes_later() {
+        let err = dispatch(command(&["run"])).unwrap_err().to_string();
+        assert!(err.contains("--prompt"), "{err}");
+        assert!(err.contains("M4"), "{err}");
+    }
+
+    #[test]
+    fn run_rejects_record_before_loading_any_model() {
+        let err = dispatch(command(&[
+            "run",
+            "--model",
+            "not-a-real/model",
+            "--prompt",
+            "hi",
+            "--record",
+            "a.ntrace",
+        ]))
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("--record") && err.contains("M2"), "{err}");
     }
 }

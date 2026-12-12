@@ -94,6 +94,16 @@ pub enum DeviceArg {
     Metal,
 }
 
+impl From<DeviceArg> for neurotop_engine::DeviceKind {
+    fn from(device: DeviceArg) -> Self {
+        match device {
+            DeviceArg::Cpu => Self::Cpu,
+            DeviceArg::Cuda => Self::Cuda,
+            DeviceArg::Metal => Self::Metal,
+        }
+    }
+}
+
 /// Arguments of `neurotop replay`.
 #[derive(Debug, Args)]
 pub struct ReplayArgs {
@@ -333,6 +343,14 @@ mod tests {
     #[test]
     fn demo_takes_no_arguments() {
         assert!(matches!(parse(&["demo"]).unwrap().command, Command::Demo));
+    }
+
+    #[test]
+    fn device_arg_maps_to_engine_device() {
+        use neurotop_engine::DeviceKind;
+        assert_eq!(DeviceKind::from(DeviceArg::Cpu), DeviceKind::Cpu);
+        assert_eq!(DeviceKind::from(DeviceArg::Cuda), DeviceKind::Cuda);
+        assert_eq!(DeviceKind::from(DeviceArg::Metal), DeviceKind::Metal);
     }
 
     #[test]

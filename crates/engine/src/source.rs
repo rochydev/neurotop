@@ -94,8 +94,14 @@ fn parse_hub_id(id: &str) -> Result<(&str, &str), EngineError> {
     }
 }
 
-/// Downloads (or reuses from the cache) the model files from the Hugging Face Hub.
+/// Reuses the model files from the Hugging Face cache, downloading only those missing.
 /// Honours `HF_TOKEN` and `HF_HOME` like the Python client.
+///
+/// Cache first, network only on a miss. Besides working offline, this sidesteps an hf-hub 1.0
+/// behaviour on Windows: without symlinks it cannot recognise a cached file, so every online
+/// lookup re-copies the whole blob over the snapshot file — slow, and concurrent lookups fail
+/// with a sharing violation (os error 32). Trade-off: a model updated on the Hub is not
+/// re-downloaded until it is removed from the cache.
 fn resolve_hub(id: &str, owner: &str, name: &str) -> Result<ModelFiles, EngineError> {
     let hub_error = |file: &'static str| {
         move |err: hf_hub::HFError| EngineError::Hub {
@@ -108,10 +114,17 @@ fn resolve_hub(id: &str, owner: &str, name: &str) -> Result<ModelFiles, EngineEr
         .map_err(hub_error(CONFIG))?
         .model(owner, name);
     let download = |file: &'static str| {
-        repo.download_file()
+        let cached = repo
+            .download_file()
             .filename(file)
-            .send()
-            .map_err(hub_error(file))
+            .local_files_only(true)
+            .send();
+        cached.or_else(|_| {
+            repo.download_file()
+                .filename(file)
+                .send()
+                .map_err(hub_error(file))
+        })
     };
     Ok(ModelFiles {
         id: id.to_owned(),
@@ -220,6 +233,45 @@ mod tests {
         assert_eq!(files.id, "HuggingFaceTB/SmolLM2-135M-Instruct");
         assert!(files.weights.metadata().unwrap().len() > 100_000_000);
         check_architecture(&fs::read_to_string(&files.config).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[ignore = "downloads SmolLM2-135M-Instruct (~270 MB) from the Hugging Face Hub"]
+    fn resolving_again_while_weights_are_mapped_works() {
+        let id = "HuggingFaceTB/SmolLM2-135M-Instruct";
+        let files = resolve(id).unwrap();
+        let (_model, _cfg) =
+            crate::model::load_llama(&files, &candle_core::Device::Cpu, candle_core::DType::F32)
+                .unwrap();
+        // A second neurotop process (or a second load in this one) must not trip over the mmap.
+        assert_eq!(resolve(id).unwrap(), files);
+    }
+
+    #[test]
+    #[ignore = "downloads SmolLM2-135M-Instruct (~270 MB) from the Hugging Face Hub"]
+    fn concurrent_resolves_of_a_cached_model_work() {
+        let id = "HuggingFaceTB/SmolLM2-135M-Instruct";
+        let expected = resolve(id).unwrap();
+        let handles: Vec<_> = (0..4)
+            .map(|_| std::thread::spawn(move || resolve(id)))
+            .collect();
+        for handle in handles {
+            assert_eq!(handle.join().unwrap().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn hub_errors_hint_at_the_model_id_and_token() {
+        let err = EngineError::Hub {
+            model: "a/b".into(),
+            file: "config.json",
+            reason: "401".into(),
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("check the model id") && message.contains("HF_TOKEN"),
+            "{message}"
+        );
     }
 
     #[test]

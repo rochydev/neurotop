@@ -8,6 +8,7 @@ use tracing_appender::rolling::{RollingFileAppender, Rotation};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
 
 /// Per-user log location: the XDG state directory on Linux, `~/Library/Logs` on macOS and
 /// `%LOCALAPPDATA%` on Windows. Never a shared temp directory, which other users could pre-create.
@@ -43,7 +44,9 @@ pub fn try_init(path: Option<&Path>) -> Option<WorkerGuard> {
 fn init(path: &Path) -> Result<WorkerGuard> {
     let filter = std::env::var(EnvFilter::DEFAULT_ENV).unwrap_or_default();
     let (subscriber, guard) = file_subscriber(path, &filter)?;
-    tracing::subscriber::set_global_default(subscriber)
+    // `try_init` also forwards records from crates that log through `log` (e.g. tokenizers).
+    subscriber
+        .try_init()
         .context("a global logger is already installed")?;
     Ok(guard)
 }

@@ -15,8 +15,14 @@ categories = ["command-line-utilities", "science"]
 name = "neurotop"
 path = "src/main.rs"
 
+[features]
+# GPU back-ends, forwarded to the engine: `cargo install neurotop --features cuda`.
+cuda = ["neurotop-engine/cuda"]
+metal = ["neurotop-engine/metal"]
+
 [dependencies]
 anyhow.workspace = true
+neurotop-engine.workspace = true
 dirs.workspace = true
 clap.workspace = true
 tracing.workspace = true

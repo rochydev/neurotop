@@ -105,6 +105,11 @@ fn smollm2_135m_logits_match_upstream() {
         .forward(&input(&SMOL_PROMPT), 0, &mut their_cache)
         .unwrap();
 
+    // Guard against a vacuous pass: identical but degenerate logits (e.g. all zeros from a
+    // corrupted weights file) would also "match".
+    let spread = logit_spread(&ours);
+    assert!(spread > 1.0, "degenerate logits: max - min = {spread}");
+
     for step in 0..=3 {
         let diff = max_abs_diff(&ours, &theirs);
         assert!(diff < 1e-4, "step {step}: max |ours - upstream| = {diff}");
@@ -128,4 +133,12 @@ fn mmap_weights(path: &std::path::Path) -> candle_nn::VarBuilder<'static> {
     // SAFETY: the file is in the read-only Hugging Face cache and not modified while mapped.
     unsafe { candle_nn::VarBuilder::from_mmaped_safetensors(&[path], DType::F32, &Device::Cpu) }
         .unwrap()
+}
+
+/// `max - min` of a `[1, vocab]` logits tensor.
+fn logit_spread(logits: &candle_core::Tensor) -> f32 {
+    let values = logits.squeeze(0).unwrap().to_vec1::<f32>().unwrap();
+    let max = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let min = values.iter().copied().fold(f32::INFINITY, f32::min);
+    max - min
 }

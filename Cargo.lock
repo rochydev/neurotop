@@ -2063,6 +2063,7 @@ dependencies = [
  "anyhow",
  "clap",
  "dirs 7.0.0",
+ "neurotop-engine",
  "tempfile",
  "tracing",
  "tracing-appender",
