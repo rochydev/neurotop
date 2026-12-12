@@ -10,6 +10,7 @@ pub mod error;
 pub mod model;
 pub mod sampling;
 pub mod source;
+pub mod text;
 
 pub use device::{DeviceKind, select_device};
 pub use error::EngineError;

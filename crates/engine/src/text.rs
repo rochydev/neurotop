@@ -1,0 +1,261 @@
+//! Tokenizer wrapper, chat templates and UTF-8-safe incremental decoding.
+
+use std::path::Path;
+
+use crate::EngineError;
+
+/// Turns token ids back into text.
+pub trait Decode {
+    /// Decodes a whole sequence of ids (special tokens are skipped).
+    fn decode(&self, ids: &[u32]) -> Result<String, EngineError>;
+}
+
+/// A Hugging Face `tokenizer.json` tokenizer.
+pub struct TextTokenizer(tokenizers::Tokenizer);
+
+impl TextTokenizer {
+    /// Loads `tokenizer.json`.
+    pub fn from_file(path: &Path) -> Result<Self, EngineError> {
+        tokenizers::Tokenizer::from_file(path)
+            .map(Self)
+            .map_err(tokenizer_error)
+    }
+
+    /// Encodes `text`. With `add_special_tokens`, the tokenizer's own post-processor runs
+    /// (e.g. it prepends BOS for Llama tokenizers); chat templates already contain those.
+    pub fn encode(&self, text: &str, add_special_tokens: bool) -> Result<Vec<u32>, EngineError> {
+        let encoding = self
+            .0
+            .encode(text, add_special_tokens)
+            .map_err(tokenizer_error)?;
+        Ok(encoding.get_ids().to_vec())
+    }
+
+    /// The text of a single token, special tokens included (for showing candidates).
+    pub fn token_text(&self, id: u32) -> String {
+        self.0
+            .decode(&[id], false)
+            .unwrap_or_else(|_| format!("<{id}>"))
+    }
+
+    /// The id of an exact token string such as `<|im_end|>`, if the vocabulary has it.
+    pub fn token_id(&self, token: &str) -> Option<u32> {
+        self.0.token_to_id(token)
+    }
+}
+
+impl Decode for TextTokenizer {
+    fn decode(&self, ids: &[u32]) -> Result<String, EngineError> {
+        self.0.decode(ids, true).map_err(tokenizer_error)
+    }
+}
+
+impl std::fmt::Debug for TextTokenizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextTokenizer")
+            .field("vocab_size", &self.0.get_vocab_size(true))
+            .finish()
+    }
+}
+
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "used as `map_err(tokenizer_error)`, which hands over the boxed error by value"
+)]
+fn tokenizer_error(err: tokenizers::Error) -> EngineError {
+    EngineError::Tokenizer(err.to_string())
+}
+
+/// How a user prompt is wrapped before tokenization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatTemplate {
+    /// `<|im_start|>` / `<|im_end|>` turns (SmolLM2 and other ChatML models).
+    ChatMl,
+    /// Llama 3 header turns.
+    Llama3,
+    /// No template: the prompt is continued as plain text.
+    Raw,
+}
+
+impl ChatTemplate {
+    /// Picks the template from the special tokens the tokenizer knows.
+    pub fn detect(tokenizer: &TextTokenizer) -> Self {
+        if tokenizer.token_id("<|im_start|>").is_some() {
+            Self::ChatMl
+        } else if tokenizer.token_id("<|start_header_id|>").is_some() {
+            Self::Llama3
+        } else {
+            Self::Raw
+        }
+    }
+
+    /// Wraps a single user message so that the model answers it.
+    pub fn apply(self, user: &str) -> String {
+        match self {
+            Self::ChatMl => {
+                format!("<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n")
+            }
+            Self::Llama3 => format!(
+                "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\n{user}<|eot_id|>\
+                 <|start_header_id|>assistant<|end_header_id|>\n\n"
+            ),
+            Self::Raw => user.to_owned(),
+        }
+    }
+
+    /// End-of-turn tokens that stop generation, on top of the config's EOS ids.
+    pub fn extra_stop_tokens(self) -> &'static [&'static str] {
+        match self {
+            Self::ChatMl => &["<|im_end|>"],
+            Self::Llama3 => &["<|eot_id|>"],
+            Self::Raw => &[],
+        }
+    }
+}
+
+/// Incremental detokenizer that never emits half a UTF-8 character.
+///
+/// Byte-level BPE can split one character across several tokens; until the bytes complete,
+/// decoding ends in U+FFFD and [`TextStream::push`] returns `""`, carrying the bytes over.
+#[derive(Debug, Default, Clone)]
+pub struct TextStream {
+    ids: Vec<u32>,
+    emitted: usize,
+}
+
+impl TextStream {
+    /// Adds a token and returns the newly completed text (possibly empty).
+    pub fn push(&mut self, decoder: &impl Decode, id: u32) -> Result<String, EngineError> {
+        self.ids.push(id);
+        let text = decoder.decode(&self.ids)?;
+        if text.ends_with('\u{FFFD}') {
+            return Ok(String::new());
+        }
+        // Decoding a longer sequence may rewrite earlier characters (e.g. whitespace clean-up);
+        // if the emitted prefix no longer lines up on a char boundary, wait for the next token.
+        let Some(new) = text.get(self.emitted..) else {
+            return Ok(String::new());
+        };
+        let new = new.to_owned();
+        self.emitted = text.len();
+        Ok(new)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// Decodes ids as raw byte sequences, lossily, like a byte-level BPE tokenizer would.
+    struct FakeDecoder(HashMap<u32, Vec<u8>>);
+
+    impl FakeDecoder {
+        fn new(pieces: &[(u32, &[u8])]) -> Self {
+            Self(
+                pieces
+                    .iter()
+                    .map(|(id, bytes)| (*id, bytes.to_vec()))
+                    .collect(),
+            )
+        }
+    }
+
+    impl Decode for FakeDecoder {
+        fn decode(&self, ids: &[u32]) -> Result<String, EngineError> {
+            let bytes: Vec<u8> = ids.iter().flat_map(|id| self.0[id].clone()).collect();
+            Ok(String::from_utf8_lossy(&bytes).into_owned())
+        }
+    }
+
+    fn stream_all(decoder: &FakeDecoder, ids: &[u32]) -> Vec<String> {
+        let mut stream = TextStream::default();
+        ids.iter()
+            .map(|&id| stream.push(decoder, id).unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn stream_emits_ascii_per_token() {
+        let decoder = FakeDecoder::new(&[(1, b"Hel"), (2, b"lo")]);
+        assert_eq!(stream_all(&decoder, &[1, 2]), ["Hel", "lo"]);
+    }
+
+    #[test]
+    fn stream_holds_partial_utf8() {
+        let decoder = FakeDecoder::new(&[(1, b"a"), (2, &[0xC3]), (3, &[0xB1]), (4, b"o")]);
+        assert_eq!(stream_all(&decoder, &[1, 2, 3, 4]), ["a", "", "ñ", "o"]);
+    }
+
+    #[test]
+    fn stream_handles_four_byte_emoji() {
+        let emoji = "🙂".as_bytes();
+        let decoder = FakeDecoder::new(&[
+            (1, &emoji[0..1]),
+            (2, &emoji[1..2]),
+            (3, &emoji[2..3]),
+            (4, &emoji[3..4]),
+        ]);
+        assert_eq!(stream_all(&decoder, &[1, 2, 3, 4]), ["", "", "", "🙂"]);
+    }
+
+    #[test]
+    fn stream_concatenation_equals_full_decode() {
+        let decoder =
+            FakeDecoder::new(&[(1, b"\xC2"), (2, b"\xBFQu"), (3, b"\xC3\xA9"), (4, b"?")]);
+        let streamed: String = stream_all(&decoder, &[1, 2, 3, 4]).concat();
+        assert_eq!(streamed, decoder.decode(&[1, 2, 3, 4]).unwrap());
+        assert_eq!(streamed, "¿Qué?");
+    }
+
+    #[test]
+    fn chatml_template_wraps_prompt() {
+        assert_eq!(
+            ChatTemplate::ChatMl.apply("hi"),
+            "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"
+        );
+        assert_eq!(ChatTemplate::ChatMl.extra_stop_tokens(), ["<|im_end|>"]);
+    }
+
+    #[test]
+    fn llama3_template_wraps_prompt() {
+        assert_eq!(
+            ChatTemplate::Llama3.apply("hi"),
+            "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nhi<|eot_id|>\
+             <|start_header_id|>assistant<|end_header_id|>\n\n"
+        );
+        assert_eq!(ChatTemplate::Llama3.extra_stop_tokens(), ["<|eot_id|>"]);
+    }
+
+    #[test]
+    fn raw_template_is_identity() {
+        assert_eq!(
+            ChatTemplate::Raw.apply("The capital of France is"),
+            "The capital of France is"
+        );
+        assert_eq!(ChatTemplate::Raw.extra_stop_tokens(), &[] as &[&str]);
+    }
+
+    #[test]
+    #[ignore = "downloads SmolLM2-135M-Instruct from the Hugging Face Hub"]
+    fn smollm2_tokenizer_detects_chatml_and_streams_utf8() {
+        let files = crate::resolve("HuggingFaceTB/SmolLM2-135M-Instruct").unwrap();
+        let tokenizer = TextTokenizer::from_file(&files.tokenizer).unwrap();
+        assert_eq!(ChatTemplate::detect(&tokenizer), ChatTemplate::ChatMl);
+        assert!(tokenizer.token_id("<|im_end|>").is_some());
+
+        let text = "¿Qué tal? Ñandú 🙂 東京";
+        let ids = tokenizer.encode(text, false).unwrap();
+        let mut stream = TextStream::default();
+        let mut streamed = String::new();
+        for id in ids {
+            let piece = stream.push(&tokenizer, id).unwrap();
+            assert!(
+                !piece.contains('\u{FFFD}'),
+                "emitted a replacement char: {piece:?}"
+            );
+            streamed.push_str(&piece);
+        }
+        assert_eq!(streamed, text);
+    }
+}
