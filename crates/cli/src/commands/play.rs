@@ -10,7 +10,7 @@ use crate::args::ReplayArgs;
 pub const DEMO_SPEED: f32 = 0.25;
 
 /// The trace bundled into the binary, so `neurotop demo` needs no model and no network.
-const DEMO: &[u8] = include_bytes!("../../../../traces/demo.ntrace");
+const DEMO: &[u8] = include_bytes!("../../assets/demo.ntrace");
 
 /// Decodes the bundled demo trace.
 pub(crate) fn demo_trace() -> Result<Trace, TraceError> {

@@ -1,7 +1,7 @@
 /target
 *.log
-# Recorded traces are user artefacts; only the bundled ones under traces/ are tracked.
+# Recorded traces are user artefacts; only the bundled demo and test fixtures are tracked.
 *.ntrace
-!traces/*.ntrace
+!crates/cli/assets/demo.ntrace
 !crates/*/tests/fixtures/*.ntrace
 *.ntrace.tmp

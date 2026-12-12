@@ -116,7 +116,7 @@ fn selected_token_is_underlined() {
 fn demo() -> Trace {
     Trace::load(std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../traces/demo.ntrace"
+        "/../cli/assets/demo.ntrace"
     )))
     .unwrap()
 }
