@@ -412,3 +412,29 @@ fn the_whole_dashboard_downgrades_to_256_colours() {
         );
     }
 }
+
+#[test]
+fn help_140x42() {
+    let mut app = settled(demo(), 12);
+    app.update(Action::ToggleHelp);
+    insta::assert_snapshot!(render(&app, 140, 42));
+}
+
+#[test]
+fn help_100x30_at_the_top() {
+    let mut app = settled(demo(), 12);
+    app.update(Action::ToggleHelp);
+    insta::assert_snapshot!(render(&app, 100, 30));
+}
+
+#[test]
+fn help_100x30_scrolled_to_the_end() {
+    let mut app = settled(demo(), 12);
+    app.update(Action::ToggleHelp);
+    for _ in 0..100 {
+        app.update(Action::LayerDown);
+    }
+    let screen = render(&app, 100, 30);
+    assert!(screen.contains("of doubt."), "{screen}");
+    insta::assert_snapshot!(screen);
+}

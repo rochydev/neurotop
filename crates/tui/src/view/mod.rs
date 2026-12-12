@@ -4,6 +4,7 @@
 mod attention;
 mod header;
 mod heatmap;
+mod help;
 mod layer_detail;
 mod layout;
 mod lens;
@@ -19,6 +20,7 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 
 pub use attention::strip_cells;
+pub use help::{HelpItem, help_items};
 pub use layout::{Areas, MIN_HEIGHT, MIN_WIDTH, areas, grid_columns};
 pub use output::wrap_tokens;
 
@@ -28,9 +30,9 @@ use crate::text::printable;
 use crate::theme::palette;
 use crate::{App, Overlay};
 
-const KEYS: &str = "space pause · n step · ←→ token · ↑↓ layer · tab head · ⏎ neurons · +/- speed · c colors · q quit";
-const LIVE_KEYS: &str =
-    "space pause · n step · ←→ token · ↑↓ layer · tab head · ⏎ neurons · c colors · q quit";
+/// The key bar of the full layout, for replay and live sessions alike; `?` lists the rest.
+const KEYS: &str =
+    "space pause · n step · ←→ token · ↑↓ layer · tab head · ⏎ neurons · v view · ? help · q quit";
 
 /// Draws the whole interface for the current state.
 pub fn view(app: &App, frame: &mut Frame) {
@@ -70,12 +72,13 @@ fn dashboard(app: &App, frame: &mut Frame, recording: bool, banner: Option<&str>
         let text = fit_width(&printable(&format!("error: {message}")), width);
         Paragraph::new(text).style(Style::new().fg(palette::WARN).add_modifier(Modifier::BOLD))
     } else {
-        let keys = if app.is_live() { LIVE_KEYS } else { KEYS };
-        Paragraph::new(fit_width(keys, width)).style(Style::new().fg(palette::DIM))
+        Paragraph::new(fit_width(KEYS, width)).style(Style::new().fg(palette::DIM))
     };
     frame.render_widget(hint, areas.keys);
-    if app.overlay() == Some(Overlay::LayerDetail) {
-        layer_detail::render(app, frame, area);
+    match app.overlay() {
+        Some(Overlay::LayerDetail) => layer_detail::render(app, frame, area),
+        Some(Overlay::Help) => help::render(app, frame, area),
+        None => {}
     }
 }
 
@@ -120,13 +123,12 @@ fn too_small(frame: &mut Frame, area: Rect) {
 mod tests {
     use unicode_width::UnicodeWidthStr;
 
-    use super::{KEYS, LIVE_KEYS};
+    use super::KEYS;
 
     /// A 100-column terminal leaves 98 columns inside the frame.
     #[test]
-    fn key_bars_fit_a_100_column_terminal() {
+    fn key_bar_fits_a_100_column_terminal() {
         assert!(KEYS.width() <= 98, "{}", KEYS.width());
-        assert!(LIVE_KEYS.width() <= 98, "{}", LIVE_KEYS.width());
-        assert!(KEYS.contains("tab head") && LIVE_KEYS.contains("tab head"));
+        assert!(KEYS.contains("tab head") && KEYS.contains("? help"));
     }
 }

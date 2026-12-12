@@ -39,6 +39,8 @@ pub enum Action {
     SpeedDown,
     /// Switch to the next colormap.
     CycleColormap,
+    /// Open or close the help overlay.
+    ToggleHelp,
     /// Leave the app.
     Quit,
 }
@@ -71,6 +73,7 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('+' | '=') => Action::SpeedUp,
         KeyCode::Char('-') => Action::SpeedDown,
         KeyCode::Char('c') => Action::CycleColormap,
+        KeyCode::Char('?') => Action::ToggleHelp,
         KeyCode::Char('q') => Action::Quit,
         _ => return None,
     })
@@ -104,6 +107,17 @@ mod tests {
         let repeat =
             KeyEvent::new_with_kind(KeyCode::Left, KeyModifiers::NONE, KeyEventKind::Repeat);
         assert_eq!(action_for(repeat), Some(Action::PrevToken));
+    }
+
+    #[test]
+    fn question_mark_toggles_help_with_or_without_shift() {
+        assert_eq!(
+            action_for(press(KeyCode::Char('?'))),
+            Some(Action::ToggleHelp)
+        );
+        let shifted =
+            KeyEvent::new_with_kind(KeyCode::Char('?'), KeyModifiers::SHIFT, KeyEventKind::Press);
+        assert_eq!(action_for(shifted), Some(Action::ToggleHelp));
     }
 
     #[test]

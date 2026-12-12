@@ -17,6 +17,8 @@ use crate::theme::Colormap;
 pub enum Overlay {
     /// The selected layer's strongest neurons.
     LayerDetail,
+    /// Every key and a sentence per panel.
+    Help,
 }
 
 /// Where frames come from.
@@ -71,6 +73,8 @@ pub struct App {
     /// Time spent waiting for the next frame to appear.
     waited: Duration,
     overlay: Option<Overlay>,
+    /// First help item shown while the help is open.
+    help_scroll: usize,
     /// The chosen attention head, kept as chosen: [`App::head`] clamps it to the layer shown.
     head: Option<usize>,
     colormap: Colormap,
@@ -97,6 +101,7 @@ impl App {
             speed: options.speed.clamp(SPEED_RANGE.0, SPEED_RANGE.1),
             waited: Duration::ZERO,
             overlay: None,
+            help_scroll: 0,
             head: None,
             colormap: Colormap::Viridis,
             heat: Smoothed::new(),
@@ -219,6 +224,13 @@ impl App {
                 self.following = false;
             }
             Action::LastToken => self.following = true,
+            Action::LayerUp if self.overlay == Some(Overlay::Help) => {
+                self.help_scroll = self.help_scroll.saturating_sub(1);
+            }
+            Action::LayerDown if self.overlay == Some(Overlay::Help) => {
+                let last = crate::view::help_items().len().saturating_sub(1);
+                self.help_scroll = (self.help_scroll + 1).min(last);
+            }
             Action::LayerUp => {
                 self.layer = self.layer.saturating_sub(1);
                 self.layer_moved = true;
@@ -230,7 +242,16 @@ impl App {
             Action::ToggleLayerDetail => {
                 self.overlay = match self.overlay {
                     Some(Overlay::LayerDetail) => None,
-                    None => Some(Overlay::LayerDetail),
+                    _ => Some(Overlay::LayerDetail),
+                };
+            }
+            Action::ToggleHelp => {
+                self.overlay = match self.overlay {
+                    Some(Overlay::Help) => None,
+                    _ => {
+                        self.help_scroll = 0;
+                        Some(Overlay::Help)
+                    }
                 };
             }
             Action::CloseOverlay if self.overlay.is_some() => self.overlay = None,
@@ -339,6 +360,12 @@ impl App {
     #[must_use]
     pub fn overlay(&self) -> Option<Overlay> {
         self.overlay
+    }
+
+    /// The first help item shown.
+    #[must_use]
+    pub fn help_scroll(&self) -> usize {
+        self.help_scroll
     }
 
     /// The colormap of the data panels.
@@ -658,6 +685,44 @@ mod tests {
         assert_eq!(app.head(), Some(3));
         app.update(Action::PrevHead);
         assert_eq!(app.head(), Some(2));
+    }
+
+    #[test]
+    fn help_and_layer_detail_replace_each_other_and_esc_closes() {
+        let mut app = app(3);
+        app.update(Action::ToggleHelp);
+        assert_eq!(app.overlay(), Some(Overlay::Help));
+        app.update(Action::ToggleLayerDetail);
+        assert_eq!(app.overlay(), Some(Overlay::LayerDetail));
+        app.update(Action::ToggleHelp);
+        assert_eq!(app.overlay(), Some(Overlay::Help));
+        app.update(Action::ToggleHelp);
+        assert_eq!(app.overlay(), None);
+        app.update(Action::ToggleHelp);
+        app.update(Action::CloseOverlay);
+        assert_eq!(app.overlay(), None);
+    }
+
+    #[test]
+    fn arrows_scroll_the_help_instead_of_the_layer() {
+        let mut app = app(3);
+        let layer = app.layer();
+        app.update(Action::ToggleHelp);
+        app.update(Action::LayerDown);
+        app.update(Action::LayerDown);
+        assert_eq!((app.layer(), app.help_scroll()), (layer, 2));
+        app.update(Action::LayerUp);
+        assert_eq!(app.help_scroll(), 1);
+        for _ in 0..500 {
+            app.update(Action::LayerDown);
+        }
+        assert_eq!(app.help_scroll(), crate::view::help_items().len() - 1);
+        app.update(Action::ToggleHelp);
+        app.update(Action::ToggleHelp);
+        assert_eq!(app.help_scroll(), 0, "help reopens at the top");
+        app.update(Action::CloseOverlay);
+        app.update(Action::LayerDown);
+        assert_eq!(app.layer(), layer + 1);
     }
 
     #[test]
