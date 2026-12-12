@@ -132,6 +132,18 @@ impl App {
         }
     }
 
+    /// Whether frames come from a model generating now.
+    #[must_use]
+    pub fn is_live(&self) -> bool {
+        matches!(self.feed, Feed::Live { .. })
+    }
+
+    /// The session, with every frame received or revealed so far.
+    #[must_use]
+    pub fn into_session(self) -> Session {
+        self.session
+    }
+
     /// Commands queued for the inference thread since the last call.
     pub fn take_commands(&mut self) -> Vec<LiveCommand> {
         std::mem::take(&mut self.outbox)

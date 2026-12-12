@@ -1,7 +1,7 @@
 //! The prompt box: a single-line text editor driven by key events.
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Longest prompt accepted, in characters.
 pub const MAX_PROMPT_CHARS: usize = 4000;
@@ -89,6 +89,42 @@ impl PromptInput {
         PromptOutcome::Editing
     }
 
+    /// The text broken into lines of at most `width` display columns (by character, not by
+    /// word), and the cursor as (line, column). A cursor at the end of a full line moves to the
+    /// start of the next one, which is then included (empty).
+    #[must_use]
+    pub fn layout(&self, width: usize) -> (Vec<String>, (usize, usize)) {
+        let width = width.max(1);
+        let mut lines = vec![String::new()];
+        let mut column = 0;
+        let mut cursor = (0, 0);
+        for (offset, c) in self.text.char_indices() {
+            if offset == self.cursor {
+                cursor = (lines.len() - 1, column);
+            }
+            let w = UnicodeWidthChar::width(c).unwrap_or(0);
+            if column + w > width && column > 0 {
+                lines.push(String::new());
+                column = 0;
+                if offset == self.cursor {
+                    cursor = (lines.len() - 1, 0);
+                }
+            }
+            if let Some(line) = lines.last_mut() {
+                line.push(c);
+            }
+            column += w;
+        }
+        if self.cursor == self.text.len() {
+            if column >= width {
+                lines.push(String::new());
+                column = 0;
+            }
+            cursor = (lines.len() - 1, column);
+        }
+        (lines, cursor)
+    }
+
     /// Inserts pasted text at the cursor: line breaks and tabs become spaces, other control
     /// characters are dropped.
     pub fn paste(&mut self, text: &str) {
@@ -147,6 +183,37 @@ mod tests {
         input.handle_key(press(KeyCode::Delete));
         input.handle_key(press(KeyCode::Right));
         assert_eq!((input.text(), input.cursor_width()), ("éllo東", 1));
+    }
+
+    #[test]
+    fn layout_wraps_by_display_width_and_places_the_cursor() {
+        let mut input = PromptInput::new();
+        input.paste("abcd東京x");
+        // "東京x" fills the 5 columns, so the cursor after it starts a new line.
+        assert_eq!(
+            input.layout(5),
+            (
+                vec!["abcd".to_owned(), "東京x".to_owned(), String::new()],
+                (2, 0)
+            )
+        );
+        assert_eq!(
+            input.layout(6),
+            (vec!["abcd東".to_owned(), "京x".to_owned()], (1, 3))
+        );
+        input.handle_key(press(KeyCode::Home));
+        assert_eq!(input.layout(5).1, (0, 0));
+        input.handle_key(press(KeyCode::End));
+        input.handle_key(press(KeyCode::Backspace));
+        // "abcd東京" ends a full line: the cursor moves to a new empty line.
+        assert_eq!(
+            input.layout(4),
+            (
+                vec!["abcd".to_owned(), "東京".to_owned(), String::new()],
+                (2, 0)
+            )
+        );
+        assert_eq!(PromptInput::new().layout(0), (vec![String::new()], (0, 0)));
     }
 
     #[test]

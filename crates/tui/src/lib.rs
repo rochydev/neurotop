@@ -20,13 +20,15 @@ pub mod prompt;
 pub mod theme;
 
 pub use action::{Action, action_for};
-pub use app::{App, Overlay};
+pub use app::{App, Mode, Overlay};
 pub use playback::{ReplayOptions, frame_delay};
 pub mod view;
 
-pub use view::view;
+pub use view::{view, view_live};
 mod error;
 pub mod runner;
+pub mod shell;
 
 pub use error::TuiError;
 pub use runner::run_replay;
+pub use shell::{LiveApp, LiveOptions, LiveOutcome};

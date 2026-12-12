@@ -4,10 +4,12 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
 use crate::App;
+use crate::app::Mode;
 use crate::theme::palette;
 
-/// Left title (model, device, speed, position) and right title (mode).
-pub(super) fn titles(app: &App) -> (Line<'static>, Line<'static>) {
+/// Left title (model, device, speed, position) and right title (mode, and `● REC` while
+/// recording).
+pub(super) fn titles(app: &App, recording: bool) -> (Line<'static>, Line<'static>) {
     let session = app.session();
     let meta = session.meta();
     let model = meta.model.id.rsplit('/').next().unwrap_or_default();
@@ -31,16 +33,22 @@ pub(super) fn titles(app: &App) -> (Line<'static>, Line<'static>) {
             session.total()
         )),
     ]);
-    let mode = if app.has_ended() {
-        "[REPLAY ■]".to_owned()
-    } else if app.is_paused() {
-        "[PAUSED]".to_owned()
-    } else {
-        format!("[REPLAY ▶ {}×]", app.speed())
+    let mode = match app.mode() {
+        Mode::Replay { speed } => format!("[REPLAY ▶ {speed}×]"),
+        Mode::ReplayPaused | Mode::Paused => "[PAUSED]".to_owned(),
+        Mode::ReplayEnded => "[REPLAY ■]".to_owned(),
+        Mode::Live => "[LIVE ●]".to_owned(),
+        Mode::Step => "[STEP]".to_owned(),
+        Mode::Done => "[LIVE ■]".to_owned(),
     };
-    let right = Line::from(vec![
-        Span::styled(mode, Style::new().fg(palette::ACCENT)),
-        Span::raw(" "),
-    ]);
+    let mut spans = vec![Span::styled(mode, Style::new().fg(palette::ACCENT))];
+    if recording {
+        spans.push(Span::styled(
+            " ● REC",
+            Style::new().fg(palette::WARN).add_modifier(Modifier::BOLD),
+        ));
+    }
+    spans.push(Span::raw(" "));
+    let right = Line::from(spans);
     (left, right)
 }

@@ -49,8 +49,24 @@ pub fn fit_width(text: &str, width: usize) -> String {
     out
 }
 
+/// `text` with every control character (ESC, line breaks, C1 codes…) replaced by a space, so
+/// it can be drawn without affecting the terminal.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+    use super::printable;
+
+    #[test]
+    fn printable_replaces_control_characters() {
+        assert_eq!(printable("a\x1b[2J\u{9b}\nb\t東"), "a [2J  b 東");
+    }
+
     use super::*;
 
     #[test]

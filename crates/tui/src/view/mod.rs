@@ -9,6 +9,7 @@ mod layout;
 mod lens;
 mod next_token;
 mod output;
+mod start;
 mod timeline;
 
 use ratatui::Frame;
@@ -21,22 +22,43 @@ pub use attention::strip_cells;
 pub use layout::{Areas, MIN_HEIGHT, MIN_WIDTH, areas, grid_columns};
 pub use output::wrap_tokens;
 
+use crate::shell::LiveApp;
 use crate::text::fit_width;
+use crate::text::printable;
 use crate::theme::palette;
 use crate::{App, Overlay};
 
 const KEYS: &str =
     "space pause · n step · ←/→ token · ↑/↓ layer · enter neurons · +/- speed · c colors · q quit";
+const LIVE_KEYS: &str =
+    "space pause · n step · ←/→ token · ↑/↓ layer · enter neurons · c colors · q quit";
 
 /// Draws the whole interface for the current state.
 pub fn view(app: &App, frame: &mut Frame) {
+    dashboard(app, frame, false, None);
+}
+
+/// Draws a live session: the start screen, the failure screen, or the dashboard (with a
+/// banner when generation failed after it started).
+pub fn view_live(app: &LiveApp, frame: &mut Frame) {
+    match (app.dashboard(), app.error()) {
+        (Some(dashboard_app), error) => {
+            dashboard(dashboard_app, frame, app.options().recording, error);
+        }
+        (None, Some(message)) => start::render_failure(message, frame),
+        (None, None) => start::render(app, frame),
+    }
+}
+
+/// The dashboard: every panel, the status line and the key hints (or the error `banner`).
+fn dashboard(app: &App, frame: &mut Frame, recording: bool, banner: Option<&str>) {
     let area = frame.area();
     let n_heads = usize::from(app.session().meta().model.n_heads);
     let Some(areas) = areas(area, n_heads) else {
         too_small(frame, area);
         return;
     };
-    let (left, right) = header::titles(app);
+    let (left, right) = header::titles(app, recording);
     frame.render_widget(rounded().title(left).title_top(right.right_aligned()), area);
     output::render(app, frame, areas.output);
     next_token::render(app, frame, areas.next_token);
@@ -44,11 +66,15 @@ pub fn view(app: &App, frame: &mut Frame) {
     lens::render(app, frame, areas.lens);
     attention::render(app, frame, areas.attention);
     timeline::render(app, frame, areas.timeline);
-    let keys = fit_width(KEYS, usize::from(areas.keys.width));
-    frame.render_widget(
-        Paragraph::new(keys).style(Style::new().fg(palette::DIM)),
-        areas.keys,
-    );
+    let width = usize::from(areas.keys.width);
+    let hint = if let Some(message) = banner {
+        let text = fit_width(&printable(&format!("error: {message}")), width);
+        Paragraph::new(text).style(Style::new().fg(palette::WARN).add_modifier(Modifier::BOLD))
+    } else {
+        let keys = if app.is_live() { LIVE_KEYS } else { KEYS };
+        Paragraph::new(fit_width(keys, width)).style(Style::new().fg(palette::DIM))
+    };
+    frame.render_widget(hint, areas.keys);
     if app.overlay() == Some(Overlay::LayerDetail) {
         layer_detail::render(app, frame, area);
     }
