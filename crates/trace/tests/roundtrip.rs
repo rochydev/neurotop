@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use neurotop_trace::{FORMAT_VERSION, MAGIC, Trace, TraceError, sample_trace};
+use neurotop_trace::{FORMAT_VERSION, LensRank, MAGIC, Trace, TraceError, sample_trace};
 
 fn encode(trace: &Trace) -> Vec<u8> {
     let mut bytes = Vec::new();
@@ -12,8 +12,10 @@ fn encode(trace: &Trace) -> Vec<u8> {
     bytes
 }
 
-fn fixture() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v1.ntrace")
+fn fixture(name: &str) -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
 }
 
 #[test]
@@ -63,21 +65,21 @@ fn rejects_empty_file() {
 #[test]
 fn rejects_newer_version() {
     let mut bytes = encode(&sample_trace(1, 1));
-    bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+    bytes[8..10].copy_from_slice(&3u16.to_le_bytes());
     let err = Trace::read_from(bytes.as_slice()).unwrap_err();
     assert!(
         matches!(
             err,
             TraceError::UnsupportedVersion {
-                found: 2,
-                supported: 1
+                found: 3,
+                supported: 2
             }
         ),
         "{err:?}"
     );
     assert!(
         err.to_string()
-            .contains("unsupported trace format version 2"),
+            .contains("unsupported trace format version 3"),
         "{err}"
     );
 }
@@ -104,8 +106,47 @@ fn rejects_trailing_garbage() {
 }
 
 #[test]
-fn version_1_fixture_still_loads() {
-    assert_eq!(Trace::load(&fixture()).unwrap(), sample_trace(2, 2));
+fn version_1_fixture_migrates() {
+    let trace = Trace::load(&fixture("v1.ntrace")).unwrap();
+    assert_eq!(trace.meta, sample_trace(2, 2).meta);
+    assert_eq!(trace.frames.len(), 2);
+    let mut ranked = 0;
+    for frame in &trace.frames {
+        for layer in &frame.layers {
+            for head in &layer.heads {
+                assert!(head.top.iter().all(|t| t.position != 0), "{head:?}");
+                assert!((0.0..=1.0).contains(&head.sink), "{head:?}");
+            }
+            let lens = layer.lens.as_ref().unwrap();
+            assert_eq!(lens.top.len(), 3);
+            if let Some(LensRank { rank, prob }) = lens.chosen {
+                let top = &lens.top[rank as usize - 1];
+                assert_eq!((top.id, top.prob), (frame.token.id, prob));
+                ranked += 1;
+            } else {
+                assert!(lens.top.iter().all(|c| c.id != frame.token.id));
+            }
+        }
+    }
+    // The last layer of every sample frame predicts the chosen token.
+    assert!(ranked >= 2, "{ranked}");
+    // Position 0 was among some v1 targets, so some sinks are non-zero.
+    assert!(
+        trace
+            .frames
+            .iter()
+            .flat_map(|f| &f.layers)
+            .flat_map(|l| &l.heads)
+            .any(|h| h.sink > 0.0)
+    );
+}
+
+#[test]
+fn version_2_fixture_still_loads() {
+    assert_eq!(
+        Trace::load(&fixture("v2.ntrace")).unwrap(),
+        sample_trace(2, 2)
+    );
 }
 
 #[test]
@@ -120,14 +161,16 @@ fn sample_trace_is_deterministic_and_well_formed() {
     }
 }
 
-/// Regenerates the committed v1 fixture. v1 must never change once committed, so this only
-/// writes when explicitly asked to (`NEUROTOP_WRITE_FIXTURES=1`); a plain `--ignored` run
-/// must not silently overwrite the file the compatibility test checks against.
+/// Writes the fixture of the current format version. A committed fixture must never change, so
+/// this only writes when explicitly asked to (`NEUROTOP_WRITE_FIXTURES=1`); a plain
+/// `--ignored` run must not silently overwrite the file a compatibility test checks against.
 #[test]
-#[ignore = "writes tests/fixtures/v1.ntrace when NEUROTOP_WRITE_FIXTURES=1"]
-fn write_v1_fixture() {
+#[ignore = "writes tests/fixtures/v{FORMAT_VERSION}.ntrace when NEUROTOP_WRITE_FIXTURES=1"]
+fn write_fixture() {
     if std::env::var_os("NEUROTOP_WRITE_FIXTURES").is_some_and(|v| v == "1") {
-        sample_trace(2, 2).save(&fixture()).unwrap();
+        sample_trace(2, 2)
+            .save(&fixture(&format!("v{FORMAT_VERSION}.ntrace")))
+            .unwrap();
     }
 }
 

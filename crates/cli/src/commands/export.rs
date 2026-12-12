@@ -56,12 +56,13 @@ mod tests {
         let trace_path = dir.path().join("future.ntrace");
         let mut bytes = Vec::new();
         sample_trace(1, 1).write_to(&mut bytes).unwrap();
-        bytes[8..10].copy_from_slice(&2u16.to_le_bytes());
+        let future = neurotop_trace::FORMAT_VERSION + 1;
+        bytes[8..10].copy_from_slice(&future.to_le_bytes());
         std::fs::write(&trace_path, bytes).unwrap();
         let err = execute(&args(&trace_path, &dir.path().join("out.json"))).unwrap_err();
         let message = format!("{err:#}");
         assert!(
-            message.contains("unsupported trace format version 2"),
+            message.contains(&format!("unsupported trace format version {future}")),
             "{message}"
         );
         assert!(message.contains("future.ntrace"), "{message}");

@@ -55,6 +55,48 @@ fn top_k_by(values: &[f32], k: usize, key: impl Fn(f32) -> f32) -> Vec<(u32, f32
     items
 }
 
+/// Splits one head's attention row into its weight on position 0 (the attention sink, 0 when
+/// the row is empty or that weight is not finite) and the top `k` of the other positions,
+/// whose indices stay sequence positions.
+#[must_use]
+pub fn attention_summary(row: &[f32], k: usize) -> (f32, Vec<(u32, f32)>) {
+    let Some((&first, rest)) = row.split_first() else {
+        return (0.0, Vec::new());
+    };
+    let sink = if first.is_finite() { first } else { 0.0 };
+    let top = top_k(rest, k)
+        .into_iter()
+        .map(|(i, w)| (i + 1, w))
+        .collect();
+    (sink, top)
+}
+
+/// Rank (1 = most likely) and probability of `id` in `probs`, in [`top_k`]'s order: higher
+/// values first, ties to the lower index, non-finite values never ahead. `None` when `id` is
+/// out of range or its value is not finite.
+#[must_use]
+pub fn rank_of(probs: &[f32], id: u32) -> Option<(u32, f32)> {
+    let index = usize::try_from(id).ok()?;
+    let p = *probs.get(index)?;
+    if !p.is_finite() {
+        return None;
+    }
+    let ahead = probs
+        .iter()
+        .enumerate()
+        // `total_cmp`, like `top_k`'s ordering.
+        .filter(|&(j, &q)| {
+            q.is_finite()
+                && match q.total_cmp(&p) {
+                    Ordering::Greater => true,
+                    Ordering::Equal => j < index,
+                    Ordering::Less => false,
+                }
+        })
+        .count();
+    Some((u32::try_from(ahead + 1).unwrap_or(u32::MAX), p))
+}
+
 /// Reduces `values` into `n` contiguous buckets (`n` is clamped to `values.len()`); bucket `i`
 /// covers `values[i * len / n .. (i + 1) * len / n]`. Non-finite values count as 0.
 #[must_use]
@@ -202,6 +244,30 @@ mod tests {
     #[test]
     fn l2_norm_of_three_four_is_five() {
         assert!(close(l2_norm(&[3.0, -4.0]), 5.0));
+    }
+
+    #[test]
+    fn attention_summary_splits_the_first_position() {
+        assert_eq!(
+            attention_summary(&[0.5, 0.1, 0.3, 0.1], 2),
+            (0.5, vec![(2, 0.3), (1, 0.1)])
+        );
+        assert_eq!(attention_summary(&[], 3), (0.0, vec![]));
+        assert_eq!(attention_summary(&[1.0], 3), (1.0, vec![]));
+        assert_eq!(attention_summary(&[f32::NAN, 1.0], 3).0, 0.0);
+    }
+
+    #[test]
+    fn rank_follows_top_k_tie_order() {
+        let p = [0.2, 0.5, 0.2, 0.1];
+        assert_eq!(rank_of(&p, 1), Some((1, 0.5)));
+        assert_eq!(rank_of(&p, 0), Some((2, 0.2)));
+        assert_eq!(rank_of(&p, 2), Some((3, 0.2)));
+        assert_eq!(rank_of(&p, 3), Some((4, 0.1)));
+        assert_eq!(rank_of(&p, 9), None);
+        assert_eq!(rank_of(&[f32::NAN, 0.5], 0), None);
+        // Non-finite values never outrank anything, as in `top_k`.
+        assert_eq!(rank_of(&[f32::NAN, f32::INFINITY, 0.5], 2), Some((1, 0.5)));
     }
 
     #[test]

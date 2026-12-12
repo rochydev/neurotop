@@ -7,8 +7,9 @@
 )]
 
 use crate::{
-    AttnTarget, BucketReduce, Candidate, FORMAT_VERSION, HeadFrame, LayerFrame, ModelInfo, Neuron,
-    ReductionInfo, Sampling, Timing, TokenFrame, TokenText, Trace, TraceMeta,
+    AttnTarget, BucketReduce, Candidate, FORMAT_VERSION, HeadFrame, LayerFrame, LayerLens,
+    LensRank, ModelInfo, Neuron, ReductionInfo, Sampling, Timing, TokenFrame, TokenText, Trace,
+    TraceMeta,
 };
 
 const WORDS: [&str; 8] = [
@@ -73,16 +74,30 @@ fn layer(
     final_top: &[Candidate],
 ) -> LayerFrame {
     let depth = (l + 1) as f32 / n_layers as f32;
+    // The last layer predicts the chosen token; earlier ones rank it far down, or (even layers)
+    // do not know, like traces migrated from format v1.
     let lens = if l + 1 == n_layers {
-        final_top.iter().take(3).cloned().collect()
+        LayerLens {
+            top: final_top.iter().take(3).cloned().collect(),
+            chosen: final_top.first().map(|c| LensRank {
+                rank: 1,
+                prob: c.prob,
+            }),
+        }
     } else {
-        (0..3)
-            .map(|c| Candidate {
-                id: (l * 3 + c) as u32,
-                text: WORDS[(l + c) % WORDS.len()].to_owned(),
-                prob: 0.3 / (c as f32 + 1.0),
-            })
-            .collect()
+        LayerLens {
+            top: (0..3)
+                .map(|c| Candidate {
+                    id: (l * 3 + c) as u32,
+                    text: WORDS[(l + c) % WORDS.len()].to_owned(),
+                    prob: 0.3 / (c as f32 + 1.0),
+                })
+                .collect(),
+            chosen: (l % 2 == 1).then(|| LensRank {
+                rank: 40 + l as u32,
+                prob: 0.01 * depth,
+            }),
+        }
     };
     LayerFrame {
         resid_norm: 10.0 + 5.0 * depth + f as f32 * 0.25,
@@ -97,14 +112,18 @@ fn layer(
             })
             .collect(),
         heads: (0..HEADS)
-            .map(|h| HeadFrame {
-                entropy_bits: 0.5 + ((h + l) % 3) as f32 * 0.5,
-                top: (0..3)
+            .map(|h| {
+                let (first, top): (Vec<AttnTarget>, Vec<AttnTarget>) = (0..3)
                     .map(|t| AttnTarget {
                         position: ((h + t + f) % (position + 1)) as u32,
                         weight: 0.6 / (t as f32 + 1.0),
                     })
-                    .collect(),
+                    .partition(|t| t.position == 0);
+                HeadFrame {
+                    entropy_bits: 0.5 + ((h + l) % 3) as f32 * 0.5,
+                    sink: first.first().map_or(0.0, |t| t.weight),
+                    top,
+                }
             })
             .collect(),
         lens: Some(lens),

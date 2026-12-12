@@ -153,8 +153,27 @@ pub struct LayerFrame {
     pub top_neurons: Vec<Neuron>,
     /// One entry per attention head.
     pub heads: Vec<HeadFrame>,
-    /// Logit lens: tokens this layer's residual stream would predict, if computed.
-    pub lens: Option<Vec<Candidate>>,
+    /// Logit lens: what this layer's residual stream would predict, if computed.
+    pub lens: Option<LayerLens>,
+}
+
+/// The logit lens of one layer: the final norm and `lm_head` applied to its residual stream.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LayerLens {
+    /// Most likely tokens, by descending probability.
+    pub top: Vec<Candidate>,
+    /// Where the finally chosen token stands in this layer's prediction. `None` when unknown:
+    /// traces migrated from format v1 only know it when the token was among `top`.
+    pub chosen: Option<LensRank>,
+}
+
+/// Rank and probability of a token in a distribution.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct LensRank {
+    /// 1 for the most likely token; ties go to the lower token id.
+    pub rank: u32,
+    /// Probability of the token.
+    pub prob: f32,
 }
 
 /// One MLP neuron's activation.
@@ -171,7 +190,10 @@ pub struct Neuron {
 pub struct HeadFrame {
     /// Entropy of the head's attention distribution, in bits (low = focused).
     pub entropy_bits: f32,
-    /// Most attended positions, by descending weight.
+    /// Weight on position 0. Most heads park attention on the first token (an "attention
+    /// sink"), so it is kept apart from the targets that say what the head is looking at.
+    pub sink: f32,
+    /// Most attended positions after the first, by descending weight.
     pub top: Vec<AttnTarget>,
 }
 

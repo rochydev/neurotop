@@ -4,7 +4,7 @@
 //! previous positions (left = start of the prompt, right = the query token) with its targets
 //! lit by weight, and the text of its strongest target below.
 
-use neurotop_trace::{AttnTarget, TokenFrame};
+use neurotop_trace::{AttnTarget, HeadFrame, TokenFrame};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -85,7 +85,7 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
         let mut texts = Vec::new();
         for (col, head) in row_heads.iter().enumerate() {
             let index = row_index * columns + col;
-            let (strip, text) = head_cell(app, data, index, &head.top, cell_width);
+            let (strip, text) = head_cell(app, data, index, &with_sink(head), cell_width);
             strips.extend(strip);
             texts.extend(text);
         }
@@ -147,6 +147,15 @@ fn head_cell(
         Span::raw(" ".repeat(width.saturating_sub(used))),
     ];
     (strip, text)
+}
+
+/// The head's targets with its sink weight as a target at position 0.
+fn with_sink(head: &HeadFrame) -> Vec<AttnTarget> {
+    let sink = (head.sink > 0.0).then_some(AttnTarget {
+        position: 0,
+        weight: head.sink,
+    });
+    sink.into_iter().chain(head.top.iter().copied()).collect()
 }
 
 fn dim(frame: &mut Frame, area: Rect, message: &str) {

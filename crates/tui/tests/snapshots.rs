@@ -78,7 +78,7 @@ fn hostile_trace() -> Trace {
             NASTY[(i + j) % NASTY.len()].clone_into(&mut candidate.text);
         }
         for layer in &mut frame.layers {
-            for candidate in layer.lens.iter_mut().flatten() {
+            for candidate in layer.lens.iter_mut().flat_map(|l| &mut l.top) {
                 NASTY[(i + 1) % NASTY.len()].clone_into(&mut candidate.text);
             }
         }

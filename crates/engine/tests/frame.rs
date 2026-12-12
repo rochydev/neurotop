@@ -104,7 +104,7 @@ fn chosen_prob_and_entropy_match_softmax() {
 }
 
 #[test]
-fn attention_targets_are_valid_positions() {
+fn attention_targets_are_valid_positions_after_the_sink() {
     let frame = run(&with_lens()).frame;
     for layer in &frame.layers {
         for head in &layer.heads {
@@ -112,8 +112,11 @@ fn attention_targets_are_valid_positions() {
             assert!(
                 head.top
                     .iter()
-                    .all(|t| (t.position as usize) < PROMPT.len())
+                    .all(|t| t.position > 0 && (t.position as usize) < PROMPT.len())
             );
+            // The sink plus the other targets never exceed the whole row.
+            let shown: f32 = head.sink + head.top.iter().map(|t| t.weight).sum::<f32>();
+            assert!(head.sink > 0.0 && shown <= 1.0 + 1e-5, "{head:?}");
             assert!(head.top.windows(2).all(|w| w[0].weight >= w[1].weight));
             let max_entropy = (PROMPT.len() as f32).log2();
             assert!(head.entropy_bits >= 0.0 && head.entropy_bits <= max_entropy + 1e-5);
@@ -145,15 +148,42 @@ fn lens_absent_when_disabled() {
 fn lens_last_layer_top1_is_argmax() {
     let Run { frame, logits, .. } = run(&with_lens());
     let last = frame.layers[LAYERS - 1].lens.as_ref().unwrap();
-    assert_eq!(last.len(), 3);
+    assert_eq!(last.top.len(), 3);
     let argmax = common::argmax(
         &Tensor::new(logits.as_slice(), &Device::Cpu)
             .unwrap()
             .unsqueeze(0)
             .unwrap(),
     );
-    assert_eq!(last[0].id, argmax);
-    assert!((last[0].prob - softmax(&logits)[argmax as usize]).abs() < 1e-5);
+    assert_eq!(last.top[0].id, argmax);
+    assert!((last.top[0].prob - softmax(&logits)[argmax as usize]).abs() < 1e-5);
+}
+
+#[test]
+fn lens_ranks_the_chosen_token_in_every_layer() {
+    let Run { frame, logits, .. } = run(&with_lens());
+    let probs = softmax(&logits);
+    let p42 = probs[42];
+    let expected_rank = 1 + probs
+        .iter()
+        .enumerate()
+        .filter(|&(j, &p)| p.total_cmp(&p42).then(42.cmp(&j)).is_gt())
+        .count();
+    for layer in &frame.layers {
+        let chosen = layer.lens.as_ref().unwrap().chosen.unwrap();
+        assert!(
+            chosen.rank >= 1 && (0.0..=1.0).contains(&chosen.prob),
+            "{chosen:?}"
+        );
+    }
+    let last = frame.layers[LAYERS - 1]
+        .lens
+        .as_ref()
+        .unwrap()
+        .chosen
+        .unwrap();
+    assert_eq!(last.rank as usize, expected_rank);
+    assert!((last.prob - p42).abs() < 1e-5);
 }
 
 #[test]

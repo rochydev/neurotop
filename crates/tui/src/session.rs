@@ -209,7 +209,7 @@ pub fn crystallization_layer(frame: &TokenFrame) -> Option<usize> {
         layer
             .lens
             .as_ref()
-            .and_then(|lens| lens.first())
+            .and_then(|lens| lens.top.first())
             .is_some_and(|top| top.id == frame.token.id)
     })
 }
@@ -226,7 +226,7 @@ fn cap_shapes(frame: &mut TokenFrame) {
             head.top.truncate(MAX_LIST);
         }
         if let Some(lens) = &mut layer.lens {
-            lens.truncate(MAX_LIST);
+            lens.top.truncate(MAX_LIST);
         }
     }
 }
@@ -234,7 +234,7 @@ fn cap_shapes(frame: &mut TokenFrame) {
 #[cfg(test)]
 mod tests {
     use neurotop_trace::sample_trace;
-    use neurotop_trace::{Candidate, TokenFrame, Trace};
+    use neurotop_trace::{Candidate, LayerLens, TokenFrame, Trace};
 
     use super::*;
 
@@ -359,11 +359,14 @@ mod tests {
         let mut frame = sample_trace(1, ids.len()).frames.remove(0);
         frame.token.id = chosen;
         for (layer, &id) in frame.layers.iter_mut().zip(ids) {
-            layer.lens = Some(vec![Candidate {
-                id,
-                text: String::new(),
-                prob: 0.5,
-            }]);
+            layer.lens = Some(LayerLens {
+                top: vec![Candidate {
+                    id,
+                    text: String::new(),
+                    prob: 0.5,
+                }],
+                chosen: None,
+            });
         }
         frame
     }

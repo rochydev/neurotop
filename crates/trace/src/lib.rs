@@ -11,8 +11,10 @@
 //!
 //! postcard is not self-describing: adding, removing, reordering or retyping *any* field of any
 //! type in this crate changes the binary layout. Every such change must bump [`FORMAT_VERSION`],
-//! keep the previous types (e.g. in a `v1` module) so older files can still be read and
-//! migrated, and add a committed fixture for the new version next to `tests/fixtures/v1.ntrace`.
+//! keep the previous types (as the `v1` module does) so older files can still be read and
+//! migrated, and add a committed fixture for the new version under `tests/fixtures/`. Format
+//! v2 added the chosen token's rank to each layer's lens and split each head's weight on
+//! position 0 (the attention sink) from its other targets.
 //!
 //! # Positions and text
 //!
@@ -30,12 +32,13 @@ mod file;
 mod frame;
 #[cfg(feature = "test-util")]
 mod sample;
+mod v1;
 
 pub use error::TraceError;
 pub use file::{FORMAT_VERSION, MAGIC};
 pub use frame::{
-    AttnTarget, BucketReduce, Candidate, HeadFrame, LayerFrame, ModelInfo, Neuron, ReductionInfo,
-    Sampling, Timing, TokenFrame, TokenText, Trace, TraceMeta,
+    AttnTarget, BucketReduce, Candidate, HeadFrame, LayerFrame, LayerLens, LensRank, ModelInfo,
+    Neuron, ReductionInfo, Sampling, Timing, TokenFrame, TokenText, Trace, TraceMeta,
 };
 #[cfg(feature = "test-util")]
 pub use sample::sample_trace;

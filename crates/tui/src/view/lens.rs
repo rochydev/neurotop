@@ -66,7 +66,12 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
                 ),
                 Span::styled(format!("L{index:02} "), label_style),
             ];
-            for candidate in data.layers[index].lens.iter().flatten().take(SHOWN) {
+            for candidate in data.layers[index]
+                .lens
+                .iter()
+                .flat_map(|l| &l.top)
+                .take(SHOWN)
+            {
                 let text = fit_width(&display_token(&candidate.text), column.saturating_sub(1));
                 let pad = " ".repeat(column.saturating_sub(text.width()));
                 let mut style = Style::new().fg(confidence_color(app.colormap(), candidate.prob));

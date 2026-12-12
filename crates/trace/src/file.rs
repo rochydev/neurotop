@@ -4,14 +4,14 @@ use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
-use crate::{Trace, TraceError};
+use crate::{Trace, TraceError, v1};
 
 /// Magic bytes at the start of every `.ntrace` file. The format version is stored separately,
 /// in the `u16` that follows, so the magic never changes.
 pub const MAGIC: [u8; 8] = *b"NTRACE\0\0";
 
 /// The format version this build reads and writes.
-pub const FORMAT_VERSION: u16 = 1;
+pub const FORMAT_VERSION: u16 = 2;
 
 const HEADER_LEN: usize = MAGIC.len() + 2;
 
@@ -41,7 +41,7 @@ impl Trace {
             return Err(TraceError::Corrupt("missing format version".to_owned()));
         };
         let found = u16::from_le_bytes([lo, hi]);
-        if found != FORMAT_VERSION {
+        if found != 1 && found != FORMAT_VERSION {
             return Err(TraceError::UnsupportedVersion {
                 found,
                 supported: FORMAT_VERSION,
@@ -49,15 +49,11 @@ impl Trace {
         }
         let mut payload = Vec::new();
         reader.read_to_end(&mut payload)?;
-        let (trace, rest) = postcard::take_from_bytes::<Self>(&payload)
-            .map_err(|err| TraceError::Corrupt(err.to_string()))?;
-        if !rest.is_empty() {
-            return Err(TraceError::Corrupt(format!(
-                "{} unexpected trailing bytes",
-                rest.len()
-            )));
+        if found == 1 {
+            decode::<v1::TraceV1>(&payload).map(v1::migrate)
+        } else {
+            decode::<Self>(&payload)
         }
-        Ok(trace)
     }
 
     /// Saves the trace to `path`. The data goes to a temporary file next to it first, so an
@@ -95,4 +91,17 @@ impl Trace {
         writer.flush()?;
         Ok(())
     }
+}
+
+/// Decodes a whole postcard payload: trailing bytes are corruption, not padding.
+fn decode<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, TraceError> {
+    let (value, rest) = postcard::take_from_bytes::<T>(payload)
+        .map_err(|err| TraceError::Corrupt(err.to_string()))?;
+    if !rest.is_empty() {
+        return Err(TraceError::Corrupt(format!(
+            "{} unexpected trailing bytes",
+            rest.len()
+        )));
+    }
+    Ok(value)
 }

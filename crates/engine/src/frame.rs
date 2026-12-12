@@ -6,14 +6,16 @@ use std::time::Instant;
 
 use candle_core::{DType, Tensor};
 use neurotop_trace::{
-    AttnTarget, BucketReduce, Candidate, HeadFrame, LayerFrame, Neuron, ReductionInfo, Timing,
-    TokenFrame, TokenText,
+    AttnTarget, BucketReduce, Candidate, HeadFrame, LayerFrame, LayerLens, LensRank, Neuron,
+    ReductionInfo, Timing, TokenFrame, TokenText,
 };
 
 use crate::EngineError;
 use crate::model::llama::Llama;
 use crate::probe::Recorder;
-use crate::reduce::{bucketize, entropy_bits, l2_distance, l2_norm, top_k, top_k_abs};
+use crate::reduce::{
+    attention_summary, bucketize, entropy_bits, l2_distance, l2_norm, rank_of, top_k, top_k_abs,
+};
 use crate::sampling::softmax;
 
 /// How much of each forward pass is kept in a frame.
@@ -119,9 +121,17 @@ pub fn build_frame(
         .collect();
 
     let mut lens = if cfg.logit_lens {
-        lens_candidates(rec, model, cfg.lens_top)?
-            .into_iter()
-            .map(|top| Some(top.into_iter().map(candidate).collect()))
+        lens_rows(rec, model)?
+            .iter()
+            .map(|row| {
+                Some(LayerLens {
+                    top: top_k(row, cfg.lens_top)
+                        .into_iter()
+                        .map(candidate)
+                        .collect(),
+                    chosen: rank_of(row, step.chosen).map(|(rank, prob)| LensRank { rank, prob }),
+                })
+            })
             .collect()
     } else {
         vec![None; n_layers]
@@ -136,12 +146,16 @@ pub fn build_frame(
             .to_dtype(DType::F32)?
             .to_vec2::<f32>()?
             .iter()
-            .map(|row| HeadFrame {
-                entropy_bits: entropy_bits(row),
-                top: top_k(row, cfg.attn_top)
-                    .into_iter()
-                    .map(|(position, weight)| AttnTarget { position, weight })
-                    .collect(),
+            .map(|row| {
+                let (sink, top) = attention_summary(row, cfg.attn_top);
+                HeadFrame {
+                    entropy_bits: entropy_bits(row),
+                    sink,
+                    top: top
+                        .into_iter()
+                        .map(|(position, weight)| AttnTarget { position, weight })
+                        .collect(),
+                }
             })
             .collect();
         layers.push(LayerFrame {
@@ -174,20 +188,12 @@ pub fn build_frame(
     })
 }
 
-/// Top `k` logit-lens tokens of every layer: one batched lens matmul and softmax on the device,
+/// Logit-lens probabilities of every layer: one batched lens matmul and softmax on the device,
 /// then a single host copy of the `(layers, vocab)` probabilities.
-fn lens_candidates(
-    rec: &Recorder,
-    model: &Llama,
-    k: usize,
-) -> Result<Vec<Vec<(u32, f32)>>, EngineError> {
+fn lens_rows(rec: &Recorder, model: &Llama) -> Result<Vec<Vec<f32>>, EngineError> {
     let resids = Tensor::stack(&rec.layer_out, 0)?;
     let probs = candle_nn::ops::softmax_last_dim(&model.logit_lens(&resids)?)?;
-    Ok(probs
-        .to_vec2::<f32>()?
-        .iter()
-        .map(|row| top_k(row, k))
-        .collect())
+    Ok(probs.to_vec2::<f32>()?)
 }
 
 fn to_f32_vec(t: &Tensor) -> Result<Vec<f32>, EngineError> {
