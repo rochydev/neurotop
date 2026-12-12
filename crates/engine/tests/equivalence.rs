@@ -47,6 +47,58 @@ fn tiny_model_prefill_matches_upstream_tied() {
     assert_prefill_matches(true);
 }
 
+/// Llama 3's `RoPE` scaling (Llama-3.2 uses it): with head size 16 and theta 10 000 the
+/// wavelengths span all three of its cases (kept, smoothed, divided by `factor`).
+#[test]
+fn llama3_rope_scaling_matches_upstream() {
+    let mut cfg = common::tiny_config(false);
+    cfg.rope_scaling = Some(ours::Llama3RopeConfig {
+        factor: 8.0,
+        low_freq_factor: 1.0,
+        high_freq_factor: 4.0,
+        original_max_position_embeddings: 8192,
+        rope_type: ours::Llama3RopeType::Llama3,
+    });
+    let mut upstream_cfg = common::upstream_config(&cfg);
+    upstream_cfg.rope_scaling = Some(upstream::Llama3RopeConfig {
+        factor: 8.0,
+        low_freq_factor: 1.0,
+        high_freq_factor: 4.0,
+        original_max_position_embeddings: 8192,
+        rope_type: upstream::Llama3RopeType::Llama3,
+    });
+    let pair = common::tiny_pair_from(cfg, upstream_cfg);
+    let device = Device::Cpu;
+    let mut our_cache = ours::Cache::new(true, DType::F32, &pair.cfg, &device).unwrap();
+    let mut their_cache =
+        upstream::Cache::new(true, DType::F32, &pair.upstream_cfg, &device).unwrap();
+    // A long prefill reaches positions where the scaled frequencies differ most.
+    let prompt: Vec<u32> = (0..40).map(|i| (i * 7 + 3) % VOCAB as u32).collect();
+    let ours = pair
+        .ours
+        .forward(&input(&prompt), 0, &mut our_cache)
+        .unwrap();
+    let theirs = pair
+        .upstream
+        .forward(&input(&prompt), 0, &mut their_cache)
+        .unwrap();
+    let diff = max_abs_diff(&ours, &theirs);
+    assert!(diff <= 1e-4, "prefill: max |ours - upstream| = {diff}");
+    for (step, token) in [5u32, 9, 77].into_iter().enumerate() {
+        let index_pos = prompt.len() + step;
+        let ours = pair
+            .ours
+            .forward(&input(&[token]), index_pos, &mut our_cache)
+            .unwrap();
+        let theirs = pair
+            .upstream
+            .forward(&input(&[token]), index_pos, &mut their_cache)
+            .unwrap();
+        let diff = max_abs_diff(&ours, &theirs);
+        assert!(diff <= 1e-4, "step {step}: max |ours - upstream| = {diff}");
+    }
+}
+
 #[test]
 fn tiny_model_kv_cache_steps_match_upstream() {
     let pair = tiny_pair(false);

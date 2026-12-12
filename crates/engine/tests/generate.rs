@@ -189,17 +189,19 @@ fn tiny_traced_generation_matches_untraced() {
 #[test]
 fn last_lens_layer_is_the_models_distribution() {
     let engine = common::tiny_engine();
-    let (tokens, _) = run(
-        &engine,
-        &traced(request("t3 t14 t15", true, 0.7, 5, 6), true),
-    );
-    for token in tokens {
-        let frame = token.frame.unwrap();
-        let last = frame.layers.last().unwrap().lens.as_ref().unwrap();
-        assert_eq!(last.top[0].id, frame.candidates[0].id);
-        assert!((last.top[0].prob - frame.candidates[0].prob).abs() <= 1e-4);
-        let chosen = last.chosen.unwrap();
-        assert!((chosen.prob - frame.prob).abs() <= 1e-4);
+    // Greedy, so both runs pick the same tokens; the lens-off run's candidates come from the
+    // model's own logits, not from the lens.
+    let req = request("t3 t14 t15", true, 0.0, 5, 6);
+    let (with_lens, _) = run(&engine, &traced(req.clone(), true));
+    let (without_lens, _) = run(&engine, &traced(req, false));
+    assert_eq!(with_lens.len(), without_lens.len());
+    for (lensed, plain) in with_lens.into_iter().zip(without_lens) {
+        let (lensed, plain) = (lensed.frame.unwrap(), plain.frame.unwrap());
+        assert_eq!(lensed.token.id, plain.token.id);
+        let last = lensed.layers.last().unwrap().lens.as_ref().unwrap();
+        assert_eq!(last.top[0].id, plain.candidates[0].id);
+        assert!((last.top[0].prob - plain.candidates[0].prob).abs() <= 1e-4);
+        assert!((last.chosen.unwrap().prob - plain.prob).abs() <= 1e-4);
     }
 }
 

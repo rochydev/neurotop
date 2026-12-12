@@ -68,10 +68,16 @@ pub struct TinyPair {
 /// Builds both models from one `VarMap`. Norm weights are randomised around 1 so they are not
 /// the all-ones default, which would hide bugs in how the norms are applied.
 pub fn tiny_pair(tied: bool) -> TinyPair {
+    let cfg = tiny_config(tied);
+    let upstream_cfg = upstream_config(&cfg);
+    tiny_pair_from(cfg, upstream_cfg)
+}
+
+/// [`tiny_pair`] with configurations the caller chose (they must describe the same model).
+pub fn tiny_pair_from(cfg: ours::Config, upstream_cfg: upstream::Config) -> TinyPair {
     let device = Device::Cpu;
     let varmap = VarMap::new();
     let vb = VarBuilder::from_varmap(&varmap, DType::F32, &device);
-    let cfg = tiny_config(tied);
     let ours = ours::Llama::load(vb.clone(), &cfg).unwrap();
     for (name, var) in varmap.data().lock().unwrap().iter() {
         if name.ends_with("norm.weight") {
@@ -79,7 +85,6 @@ pub fn tiny_pair(tied: bool) -> TinyPair {
             var.set(&noisy).unwrap();
         }
     }
-    let upstream_cfg = upstream_config(&cfg);
     let upstream = upstream::Llama::load(vb, &upstream_cfg).unwrap();
     TinyPair {
         ours,

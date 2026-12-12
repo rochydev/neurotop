@@ -10,6 +10,10 @@ use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+/// A log file larger than this at start is emptied, so it holds the last run rather than every
+/// run since the first.
+const MAX_LOG_BYTES: u64 = 10 * 1024 * 1024;
+
 /// Per-user log location: the XDG state directory on Linux, `~/Library/Logs` on macOS and
 /// `%LOCALAPPDATA%` on Windows. Never a shared temp directory, which other users could pre-create.
 pub fn default_log_path() -> Option<PathBuf> {
@@ -69,6 +73,10 @@ fn file_subscriber(
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)
         .with_context(|| format!("cannot create log directory `{}`", dir.display()))?;
+    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {
+        std::fs::File::create(path)
+            .with_context(|| format!("cannot truncate log file `{}`", path.display()))?;
+    }
 
     let appender = RollingFileAppender::builder()
         .rotation(Rotation::NEVER)
@@ -115,6 +123,26 @@ mod tests {
         assert!(
             !contents.contains('\u{1b}'),
             "log must not contain ANSI escapes"
+        );
+    }
+
+    #[test]
+    fn oversized_log_is_truncated_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("neurotop.log");
+        std::fs::write(&path, vec![b'x'; 11 * 1024 * 1024]).unwrap();
+        let (_subscriber, guard) = file_subscriber(&path, "info").unwrap();
+        drop(guard);
+        assert!(std::fs::metadata(&path).unwrap().len() < 1024 * 1024);
+
+        // A log under the cap keeps its earlier runs.
+        std::fs::write(&path, "earlier run\n").unwrap();
+        let (_subscriber, guard) = file_subscriber(&path, "info").unwrap();
+        drop(guard);
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .starts_with("earlier run")
         );
     }
 

@@ -215,8 +215,8 @@ impl ProgressHandler for HubProgress {
     }
 }
 
-/// Running byte count of one download operation. `Progress` events carry per-file deltas,
-/// so the latest count of every file is kept and summed.
+/// Running byte count of one download operation. `Progress` events carry each file's bytes
+/// completed so far (not deltas), so the latest count of every file is kept and summed.
 #[derive(Debug, Default)]
 struct DownloadTracker {
     files: HashMap<String, u64>,

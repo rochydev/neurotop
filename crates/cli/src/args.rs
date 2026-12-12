@@ -9,7 +9,8 @@ pub const DEFAULT_MODEL: &str = "HuggingFaceTB/SmolLM2-360M-Instruct";
 
 /// htop for the neurons of an LLM: watch a local language model think, token by token.
 #[derive(Debug, Parser)]
-#[command(name = "neurotop", version, about, long_about = None)]
+// `bin_name`: usage lines say `neurotop`, not the path it was started from (`neurotop.exe`).
+#[command(name = "neurotop", bin_name = "neurotop", version, about, long_about = None)]
 pub struct Cli {
     /// What to do.
     #[command(subcommand)]
@@ -68,11 +69,11 @@ pub struct RunArgs {
     pub prompt: Option<String>,
 
     /// Sampling temperature; 0 means greedy decoding.
-    #[arg(long, default_value_t = 0.7, value_parser = parse_temperature, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.7, value_parser = parse_temperature, allow_hyphen_values = true)]
     pub temp: f32,
 
     /// Nucleus sampling: keep the smallest set of tokens whose probability adds up to this.
-    #[arg(long, default_value_t = 0.9, value_parser = parse_top_p, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 0.9, value_parser = parse_top_p, allow_hyphen_values = true)]
     pub top_p: f32,
 
     /// Random seed, for reproducible sampling.
@@ -137,7 +138,7 @@ pub struct ReplayArgs {
     pub file: PathBuf,
 
     /// Playback speed multiplier.
-    #[arg(long, default_value_t = 1.0, value_parser = parse_speed, allow_negative_numbers = true)]
+    #[arg(long, default_value_t = 1.0, value_parser = parse_speed, allow_hyphen_values = true)]
     pub speed: f32,
 }
 
@@ -168,28 +169,26 @@ pub struct BenchArgs {
     pub device: DeviceArg,
 }
 
-fn parse_finite(value: &str) -> Result<f32, String> {
-    let parsed: f32 = value
+fn parse_number(value: &str) -> Result<f32, String> {
+    value
         .parse()
-        .map_err(|_| format!("`{value}` is not a number"))?;
-    if parsed.is_finite() {
-        Ok(parsed)
+        .map_err(|_| format!("`{value}` is not a number"))
+}
+
+fn parse_temperature(value: &str) -> Result<f32, String> {
+    let temp = parse_number(value)?;
+    if temp < 0.0 {
+        Err("temperature must be 0 (greedy) or positive".to_owned())
+    } else if temp.is_finite() {
+        Ok(temp)
     } else {
         Err(format!("`{value}` is not a finite number"))
     }
 }
 
-fn parse_temperature(value: &str) -> Result<f32, String> {
-    let temp = parse_finite(value)?;
-    if temp >= 0.0 {
-        Ok(temp)
-    } else {
-        Err("temperature must be 0 (greedy) or positive".to_owned())
-    }
-}
-
 fn parse_top_p(value: &str) -> Result<f32, String> {
-    let top_p = parse_finite(value)?;
+    let top_p = parse_number(value)?;
+    // NaN fails both comparisons.
     if top_p > 0.0 && top_p <= 1.0 {
         Ok(top_p)
     } else {
@@ -198,11 +197,15 @@ fn parse_top_p(value: &str) -> Result<f32, String> {
 }
 
 fn parse_speed(value: &str) -> Result<f32, String> {
-    let speed = parse_finite(value)?;
-    if speed > 0.0 {
+    let speed = parse_number(value)?;
+    // The same range the replay keys (+ and -) move within.
+    let (slowest, fastest) = neurotop_tui::playback::SPEED_RANGE;
+    if (slowest..=fastest).contains(&speed) {
         Ok(speed)
     } else {
-        Err("speed must be positive".to_owned())
+        Err(format!(
+            "speed must be between {slowest} (1/16) and {fastest}"
+        ))
     }
 }
 
@@ -323,7 +326,49 @@ mod tests {
         let err = parse(&["replay", "a.ntrace", "--speed", "-2"])
             .unwrap_err()
             .to_string();
-        assert!(err.contains("speed must be positive"), "{err}");
+        assert!(err.contains("speed must be between"), "{err}");
+    }
+
+    #[test]
+    fn usage_names_the_binary_without_extension() {
+        let mut cmd = Cli::command();
+        let usage = cmd.render_usage().to_string();
+        assert!(usage.contains("Usage: neurotop "), "{usage}");
+        assert!(!usage.contains(".exe"), "{usage}");
+        let err = Cli::try_parse_from(["C:\\bin\\neurotop.exe", "nope"]).unwrap_err();
+        assert!(!err.to_string().contains(".exe"), "{err}");
+    }
+
+    #[test]
+    fn speed_out_of_range_is_an_error() {
+        for value in ["0.01", "100", "17"] {
+            let err = parse(&["replay", "a.ntrace", "--speed", value])
+                .unwrap_err()
+                .to_string();
+            assert!(
+                err.contains("0.0625") && err.contains("16"),
+                "{value}: {err}"
+            );
+        }
+        for value in ["0.0625", "1", "16"] {
+            assert!(
+                parse(&["replay", "a.ntrace", "--speed", value]).is_ok(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn negative_temperature_reports_the_range() {
+        for value in ["-inf", "-1", "-0.5"] {
+            let err = parse(&["run", "--temp", value]).unwrap_err().to_string();
+            assert!(
+                err.contains("temperature must be 0 (greedy) or positive"),
+                "{value}: {err}"
+            );
+        }
+        let err = parse(&["run", "--top-p", "-inf"]).unwrap_err().to_string();
+        assert!(err.contains("top-p must be greater than 0"), "{err}");
     }
 
     #[test]
