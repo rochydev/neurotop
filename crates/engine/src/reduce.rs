@@ -32,27 +32,59 @@ pub fn top_k_abs(values: &[f32], k: usize) -> Vec<(u32, f32)> {
     top_k_by(values, k, f32::abs)
 }
 
-/// Top-k by `key` in O(n) (selection) plus O(k log k) (sorting the winners), so a 49k-entry
-/// vocabulary costs no full sort.
+/// Largest `k` up to which [`top_k_by`] streams; larger `k` uses selection, whose cost does
+/// not grow with `k`.
+const STREAMING_MAX_K: usize = 64;
+
+/// Top-k by `key`, ordered by key descending then index ascending (a total order, so the result
+/// never depends on the algorithm).
+///
+/// For small `k` (every caller: candidates, neurons, heads, lens) a single pass keeps the best
+/// `k` in a sorted buffer: almost every value loses one comparison against the current k-th
+/// best, so a 49k-entry vocabulary costs one scan and no allocation of its size. Larger `k`
+/// collects the finite values and selects in O(n), then sorts the winners.
 fn top_k_by(values: &[f32], k: usize, key: impl Fn(f32) -> f32) -> Vec<(u32, f32)> {
+    if k == 0 {
+        return Vec::new();
+    }
+    if k <= STREAMING_MAX_K {
+        return streaming_top_k(values, k, key);
+    }
     let mut items: Vec<(u32, f32)> = (0..)
         .zip(values.iter().copied())
         .filter(|(_, v)| v.is_finite())
         .collect();
-    // Total order: key descending, then index ascending, so results never depend on the
-    // selection algorithm.
     let order = |a: &(u32, f32), b: &(u32, f32)| -> Ordering {
         key(b.1).total_cmp(&key(a.1)).then(a.0.cmp(&b.0))
     };
-    if k == 0 {
-        return Vec::new();
-    }
     if k < items.len() {
         items.select_nth_unstable_by(k - 1, order);
         items.truncate(k);
     }
     items.sort_unstable_by(order);
     items
+}
+
+/// One pass in index order. A value enters only if its key beats the current k-th best
+/// *strictly*: on ties the earlier (lower) index stays, which is the required tie order.
+fn streaming_top_k(values: &[f32], k: usize, key: impl Fn(f32) -> f32) -> Vec<(u32, f32)> {
+    // (key, index, value), sorted by key descending.
+    let mut best: Vec<(f32, u32, f32)> = Vec::with_capacity(k + 1);
+    for (index, &value) in (0u32..).zip(values) {
+        if !value.is_finite() {
+            continue;
+        }
+        let rank = key(value);
+        if best.len() == k && best[k - 1].0.total_cmp(&rank).is_ge() {
+            continue;
+        }
+        let at = best.partition_point(|b| b.0.total_cmp(&rank).is_ge());
+        best.insert(at, (rank, index, value));
+        best.truncate(k);
+    }
+    best.into_iter()
+        .map(|(_, index, value)| (index, value))
+        .collect()
 }
 
 /// Splits one head's attention row into its weight on position 0 (the attention sink, 0 when
@@ -244,6 +276,59 @@ mod tests {
     #[test]
     fn l2_norm_of_three_four_is_five() {
         assert!(close(l2_norm(&[3.0, -4.0]), 5.0));
+    }
+
+    /// Finite values fully sorted by (key descending, index ascending), the first `k`.
+    fn reference(values: &[f32], k: usize, key: impl Fn(f32) -> f32) -> Vec<(u32, f32)> {
+        let mut items: Vec<(u32, f32)> = (0..)
+            .zip(values.iter().copied())
+            .filter(|(_, v)| v.is_finite())
+            .collect();
+        items.sort_by(|a, b| key(b.1).total_cmp(&key(a.1)).then(a.0.cmp(&b.0)));
+        items.truncate(k);
+        items
+    }
+
+    #[test]
+    fn streaming_top_k_matches_a_full_sort() {
+        use rand::rngs::StdRng;
+        use rand::{RngExt, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..500 {
+            let len = rng.random_range(0..300);
+            let values: Vec<f32> = (0..len)
+                .map(|_| match rng.random_range(0..10) {
+                    0 => f32::NAN,
+                    1 => f32::INFINITY,
+                    2 => f32::NEG_INFINITY,
+                    // Few distinct values, so exact ties are common.
+                    3..=5 => f32::from(rng.random_range(-3i8..4)),
+                    _ => rng.random::<f32>() * 2.0 - 1.0,
+                })
+                .collect();
+            for k in [0, 1, 3, 10, 64, 65, len, len + 5] {
+                assert_eq!(
+                    top_k(&values, k),
+                    reference(&values, k, |v| v),
+                    "{values:?} k={k}"
+                );
+                assert_eq!(
+                    top_k_abs(&values, k),
+                    reference(&values, k, f32::abs),
+                    "{values:?} k={k}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ascending_input_keeps_the_last_k() {
+        let values: Vec<f32> = (0..49_152u16).map(f32::from).collect();
+        let expected: Vec<(u32, f32)> = (49_142..49_152u16)
+            .rev()
+            .map(|i| (u32::from(i), f32::from(i)))
+            .collect();
+        assert_eq!(top_k(&values, 10), expected);
     }
 
     #[test]
