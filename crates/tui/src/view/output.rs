@@ -6,14 +6,14 @@
 use neurotop_trace::TokenFrame;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::attention::sink_grey;
 use super::panel;
-use crate::theme::{confidence_color, palette};
+use crate::theme::{confidence_color, palette, readable_text};
 use crate::{App, PromptPiece};
 
 /// What a piece of laid-out text belongs to.
@@ -312,10 +312,13 @@ fn style_for(app: &App, owner: Owner, tints: &[(u32, Tint)]) -> Style {
             } else {
                 weight.clamp(0.0, 1.0)
             };
-            base.fg(Color::Black)
-                .bg(app.colormap().sample(0.35 + 0.65 * weight))
+            let bg = app.colormap().sample(0.35 + 0.65 * weight);
+            base.fg(readable_text(bg)).bg(bg)
         }
-        Some(Tint::Sink(weight)) => base.fg(Color::Black).bg(sink_grey(weight)),
+        Some(Tint::Sink(weight)) => {
+            let bg = sink_grey(weight);
+            base.fg(readable_text(bg)).bg(bg)
+        }
         None => base,
     }
 }

@@ -79,6 +79,30 @@ pub fn confidence_color(cmap: Colormap, p: f32) -> Color {
     cmap.sample(0.3 + 0.7 * p)
 }
 
+/// Black or white (exact RGB: ANSI white is often light grey), whichever contrasts more with
+/// `bg` by WCAG relative luminance; ANSI black for colours that are not truecolor.
+#[must_use]
+pub fn readable_text(bg: Color) -> Color {
+    let Color::Rgb(r, g, b) = bg else {
+        return Color::Black;
+    };
+    let channel = |c: u8| {
+        let c = f32::from(c) / 255.0;
+        if c <= 0.039_28 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let lum = 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+    // Contrast with black is (L + 0.05) / 0.05, with white 1.05 / (L + 0.05).
+    if (lum + 0.05) * (lum + 0.05) >= 1.05 * 0.05 {
+        Color::Rgb(0, 0, 0)
+    } else {
+        Color::Rgb(0xff, 0xff, 0xff)
+    }
+}
+
 /// The fixed UI colours: neutral greys plus one accent, so the data colours stand out.
 pub mod palette {
     use ratatui::style::Color;
@@ -161,6 +185,44 @@ mod tests {
     use super::*;
 
     const ALL: [Colormap; 3] = [Colormap::Viridis, Colormap::Magma, Colormap::Inferno];
+
+    /// WCAG relative luminance of an sRGB colour.
+    fn wcag_luminance(color: Color) -> f64 {
+        let (r, g, b) = rgb(color);
+        let channel = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.039_28 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+    }
+
+    fn contrast(a: Color, b: Color) -> f64 {
+        let (la, lb) = (wcag_luminance(a), wcag_luminance(b));
+        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+    }
+
+    /// Text on a tinted background (the Output panel's attention tint) meets WCAG AA (4.5:1)
+    /// for every colormap colour and every grey.
+    #[test]
+    fn readable_text_contrasts_with_any_background() {
+        let greys = (0..=255u8).map(|v| Color::Rgb(v, v, v));
+        let ramps = ALL
+            .iter()
+            .flat_map(|&cmap| (0..=100u8).map(move |i| cmap.sample(f32::from(i) / 100.0)));
+        for bg in greys.chain(ramps) {
+            let fg = readable_text(bg);
+            assert!(
+                contrast(fg, bg) >= 4.5,
+                "{fg:?} on {bg:?}: {:.2}",
+                contrast(fg, bg)
+            );
+        }
+        assert_eq!(readable_text(Color::Indexed(17)), Color::Black);
+    }
 
     fn rgb(color: Color) -> (u8, u8, u8) {
         match color {

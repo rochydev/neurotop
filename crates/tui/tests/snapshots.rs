@@ -195,6 +195,33 @@ fn no_tint_without_a_selected_head() {
     assert_eq!(tinted_output_text(&settled(demo(), 12)), "");
 }
 
+/// A 32-head model (TinyLlama, Llama-3.2-1B) does not fit at 100×30: the selected head must
+/// still get a visible, reversed cell.
+#[test]
+#[allow(clippy::unwrap_used, reason = "test: 100x30 always has a layout")]
+fn a_selected_head_past_the_visible_ones_is_shown() {
+    let mut trace = sample_trace(4, 3);
+    trace.meta.model.n_heads = 32;
+    for layer in trace.frames.iter_mut().flat_map(|f| &mut f.layers) {
+        let head = layer.heads[0].clone();
+        layer.heads = vec![head; 32];
+    }
+    let mut app = settled(trace, 3);
+    for _ in 0..26 {
+        app.update(Action::NextHead);
+    }
+    assert_eq!(app.head(), Some(25));
+    let buffer = draw(&app, 100, 30);
+    let attention = areas(buffer.area, 32).unwrap().attention;
+    let reversed: String = attention
+        .positions()
+        .map(|p| &buffer[p])
+        .filter(|cell| cell.modifier.contains(Modifier::REVERSED))
+        .map(ratatui::buffer::Cell::symbol)
+        .collect();
+    assert_eq!(reversed, "H25");
+}
+
 #[test]
 fn only_the_selected_head_label_is_reversed() {
     let mut app = settled(demo(), 12);

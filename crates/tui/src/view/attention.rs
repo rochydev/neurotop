@@ -90,6 +90,22 @@ pub fn head_focus(entropy_bits: f32, query_position: u32) -> f32 {
     clean(focus)
 }
 
+/// Which of `n` heads get a cell when `capacity` cells fit, and how many are left out. When
+/// they do not all fit, one cell goes to the "+N more heads" note, and a selected head beyond
+/// the shown ones takes the last shown cell, so the selection is always visible.
+#[must_use]
+pub fn visible_heads(n: usize, capacity: usize, selected: Option<usize>) -> (Vec<usize>, usize) {
+    if n <= capacity {
+        return ((0..n).collect(), 0);
+    }
+    let room = capacity.saturating_sub(1);
+    let mut shown: Vec<usize> = (0..room).collect();
+    if let (Some(s), Some(last)) = (selected.filter(|&s| s >= room && s < n), shown.last_mut()) {
+        *last = s;
+    }
+    (shown, n - room)
+}
+
 /// A weight as a percentage, clamped to 0–100 %, always 4 columns.
 #[must_use]
 pub fn percent(weight: f32) -> String {
@@ -125,23 +141,20 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
     let columns = grid_columns(inner.width);
     let cell_width = (usize::from(inner.width) / columns).max(usize::from(HEAD_CELL));
     let capacity = columns * usize::from(inner.height / 2);
-    let (shown, hidden) = if heads.len() > capacity {
-        (
-            capacity.saturating_sub(1),
-            heads.len() - capacity.saturating_sub(1),
-        )
-    } else {
-        (heads.len(), 0)
-    };
+    let (shown, hidden) = visible_heads(heads.len(), capacity, selected);
     let mut lines = Vec::new();
-    for row in heads[..shown].chunks(columns).enumerate() {
-        let (row_index, row_heads) = row;
+    for row in shown.chunks(columns) {
         let mut strips = Vec::new();
         let mut texts = Vec::new();
-        for (col, head) in row_heads.iter().enumerate() {
-            let index = row_index * columns + col;
-            let (strip, text) =
-                head_cell(app, data, index, head, cell_width, selected == Some(index));
+        for &index in row {
+            let (strip, text) = head_cell(
+                app,
+                data,
+                index,
+                &heads[index],
+                cell_width,
+                selected == Some(index),
+            );
             strips.extend(strip);
             texts.extend(text);
         }
@@ -154,7 +167,7 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
             Style::new().fg(palette::DIM),
         );
         match lines.last_mut() {
-            Some(last) if shown % columns != 0 => last.spans.push(more),
+            Some(last) if shown.len() % columns != 0 => last.spans.push(more),
             _ => lines.push(Line::from(more)),
         }
     }
@@ -311,6 +324,18 @@ mod tests {
         assert!(close(head_focus(f32::NAN, 9), 0.0));
         assert!(close(head_focus(3.0, 0), 1.0));
         assert!(close(head_focus(99.0, 9), 0.0));
+    }
+
+    #[test]
+    fn the_selected_head_is_always_among_the_visible_ones() {
+        assert_eq!(visible_heads(5, 8, Some(4)), (vec![0, 1, 2, 3, 4], 0));
+        assert_eq!(visible_heads(32, 18, None), ((0..17).collect(), 15));
+        assert_eq!(visible_heads(32, 18, Some(3)), ((0..17).collect(), 15));
+        let mut expected: Vec<usize> = (0..16).collect();
+        expected.push(25);
+        assert_eq!(visible_heads(32, 18, Some(25)), (expected, 15));
+        assert_eq!(visible_heads(32, 1, Some(25)), (vec![], 32));
+        assert_eq!(visible_heads(0, 8, None), (vec![], 0));
     }
 
     #[test]
