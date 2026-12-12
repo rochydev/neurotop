@@ -18,4 +18,7 @@ pub mod text;
 
 pub use device::{DeviceKind, select_device};
 pub use error::EngineError;
-pub use source::{ModelFiles, resolve};
+pub use source::{LoadProgress, ModelFiles, resolve};
+
+#[cfg(feature = "test-util")]
+pub mod testing;

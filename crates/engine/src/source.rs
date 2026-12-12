@@ -1,8 +1,33 @@
 //! Locating a model's files, either in a local directory or on the Hugging Face Hub.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use hf_hub::progress::{DownloadEvent, Progress, ProgressEvent, ProgressHandler};
 
 use crate::EngineError;
+
+/// What a model load is doing, reported while it runs so a UI can show progress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoadProgress {
+    /// Locating the model files (local directory or Hub cache).
+    Resolving,
+    /// Downloading `file` from the Hub: `done` of `total` bytes.
+    Downloading {
+        /// File being downloaded.
+        file: &'static str,
+        /// Bytes received so far.
+        done: u64,
+        /// Size of the file in bytes.
+        total: u64,
+    },
+    /// Mapping the weights and building the model.
+    LoadingWeights,
+}
+
+/// Receives [`LoadProgress`] updates; called from the loading thread.
+pub type ProgressSink = Arc<dyn Fn(LoadProgress) + Send + Sync>;
 
 const CONFIG: &str = "config.json";
 const TOKENIZER: &str = "tokenizer.json";
@@ -25,6 +50,15 @@ pub struct ModelFiles {
 /// Resolves `model` as a local directory if that path exists, otherwise as a Hub id
 /// (`owner/name`), downloading the files into the Hugging Face cache if needed.
 pub fn resolve(model: &str) -> Result<ModelFiles, EngineError> {
+    resolve_with_progress(model, &(Arc::new(|_| {}) as ProgressSink))
+}
+
+/// [`resolve`], reporting each network download to `progress` (cache hits and local
+/// directories report nothing).
+pub fn resolve_with_progress(
+    model: &str,
+    progress: &ProgressSink,
+) -> Result<ModelFiles, EngineError> {
     let path = Path::new(model);
     if !model.is_empty() && path.exists() {
         if !path.is_dir() {
@@ -33,7 +67,7 @@ pub fn resolve(model: &str) -> Result<ModelFiles, EngineError> {
         return resolve_local(path);
     }
     let (owner, name) = parse_hub_id(model)?;
-    resolve_hub(model, owner, name)
+    resolve_hub(model, owner, name, progress)
 }
 
 /// Finds the model files in a local directory.
@@ -114,7 +148,12 @@ fn parse_hub_id(id: &str) -> Result<(&str, &str), EngineError> {
 /// lookup re-copies the whole blob over the snapshot file — slow, and concurrent lookups fail
 /// with a sharing violation (os error 32). Trade-off: a model updated on the Hub is not
 /// re-downloaded until it is removed from the cache.
-fn resolve_hub(id: &str, owner: &str, name: &str) -> Result<ModelFiles, EngineError> {
+fn resolve_hub(
+    id: &str,
+    owner: &str,
+    name: &str,
+    progress: &ProgressSink,
+) -> Result<ModelFiles, EngineError> {
     let hub_error = |file: &'static str| {
         move |err: hf_hub::HFError| EngineError::Hub {
             model: id.to_owned(),
@@ -135,16 +174,127 @@ fn resolve_hub(id: &str, owner: &str, name: &str) -> Result<ModelFiles, EngineEr
             tracing::debug!(file, %err, "not usable from the local cache; downloading");
             repo.download_file()
                 .filename(file)
+                .progress(Progress::new(HubProgress::new(file, Arc::clone(progress))))
                 .send()
                 .map_err(hub_error(file))
         })
     })
 }
 
+/// Turns hf-hub download events into [`LoadProgress::Downloading`] updates for one file.
+struct HubProgress {
+    file: &'static str,
+    tracker: Mutex<DownloadTracker>,
+    sink: ProgressSink,
+}
+
+impl HubProgress {
+    fn new(file: &'static str, sink: ProgressSink) -> Self {
+        Self {
+            file,
+            tracker: Mutex::new(DownloadTracker::default()),
+            sink,
+        }
+    }
+}
+
+impl ProgressHandler for HubProgress {
+    fn on_progress(&self, event: &ProgressEvent) {
+        let ProgressEvent::Download(event) = event else {
+            return;
+        };
+        // A poisoned lock only loses progress updates, never the download itself.
+        let bytes = self.tracker.lock().ok().map(|mut t| t.on_event(event));
+        if let Some((done, total)) = bytes {
+            (self.sink)(LoadProgress::Downloading {
+                file: self.file,
+                done,
+                total,
+            });
+        }
+    }
+}
+
+/// Running byte count of one download operation. `Progress` events carry per-file deltas,
+/// so the latest count of every file is kept and summed.
+#[derive(Debug, Default)]
+struct DownloadTracker {
+    files: HashMap<String, u64>,
+    total: u64,
+}
+
+impl DownloadTracker {
+    /// Bytes (done, total) after `event`.
+    fn on_event(&mut self, event: &DownloadEvent) -> (u64, u64) {
+        match event {
+            DownloadEvent::Start { total_bytes, .. } => self.total = *total_bytes,
+            DownloadEvent::Progress { files } => {
+                for file in files {
+                    self.files
+                        .insert(file.filename.clone(), file.bytes_completed);
+                }
+            }
+            DownloadEvent::AggregateProgress {
+                bytes_completed,
+                total_bytes,
+                ..
+            } => return (*bytes_completed, *total_bytes),
+            DownloadEvent::Complete => return (self.total, self.total),
+        }
+        let done: u64 = self.files.values().sum();
+        (done, self.total.max(done))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    use hf_hub::progress::{DownloadEvent, FileProgress, FileStatus};
+
+    fn file(name: &str, done: u64, total: u64, status: FileStatus) -> FileProgress {
+        FileProgress {
+            filename: name.to_owned(),
+            bytes_completed: done,
+            total_bytes: total,
+            status,
+        }
+    }
+
+    #[test]
+    fn download_tracker_sums_per_file_deltas() {
+        let mut t = DownloadTracker::default();
+        let start = DownloadEvent::Start {
+            total_files: 2,
+            total_bytes: 300,
+        };
+        assert_eq!(t.on_event(&start), (0, 300));
+        let a = DownloadEvent::Progress {
+            files: vec![file("a", 100, 200, FileStatus::InProgress)],
+        };
+        assert_eq!(t.on_event(&a), (100, 300));
+        let b = DownloadEvent::Progress {
+            files: vec![file("b", 50, 100, FileStatus::InProgress)],
+        };
+        assert_eq!(t.on_event(&b), (150, 300));
+        let a_done = DownloadEvent::Progress {
+            files: vec![file("a", 200, 200, FileStatus::Complete)],
+        };
+        assert_eq!(t.on_event(&a_done), (250, 300));
+        assert_eq!(t.on_event(&DownloadEvent::Complete), (300, 300));
+    }
+
+    #[test]
+    fn download_tracker_reports_aggregate_progress() {
+        let mut t = DownloadTracker::default();
+        let event = DownloadEvent::AggregateProgress {
+            bytes_completed: 120,
+            total_bytes: 300,
+            bytes_per_sec: None,
+        };
+        assert_eq!(t.on_event(&event), (120, 300));
+    }
 
     fn dir_with(files: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();

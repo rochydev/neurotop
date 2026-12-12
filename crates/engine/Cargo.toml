@@ -11,6 +11,8 @@ authors.workspace = true
 [features]
 cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
 metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal"]
+# Test helpers (a tiny random model) for this and downstream crates' tests.
+test-util = []
 
 [dependencies]
 neurotop-trace.workspace = true
@@ -26,6 +28,8 @@ tokenizers.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# Enables `test-util` for this crate's own integration tests.
+neurotop-engine = { path = ".", features = ["test-util"] }
 tempfile.workspace = true
 
 [lints]

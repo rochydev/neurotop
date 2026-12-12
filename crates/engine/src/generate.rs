@@ -3,6 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use candle_core::{DType, Device, Tensor};
@@ -14,8 +15,9 @@ use crate::frame::{ReduceConfig, Step, build_frame};
 use crate::model::llama::{Cache, Config, Llama, LlamaEosToks};
 use crate::probe::Recorder;
 use crate::sampling::{Sampler, SamplingParams};
+use crate::source::{LoadProgress, ProgressSink, resolve_with_progress};
 use crate::text::{ChatTemplate, TextStream, TextTokenizer};
-use crate::{DeviceKind, EngineError, model, resolve, select_device};
+use crate::{DeviceKind, EngineError, model, select_device};
 
 /// What to generate.
 #[derive(Debug, Clone, PartialEq)]
@@ -156,9 +158,23 @@ pub struct Engine {
 impl Engine {
     /// Resolves (downloading if needed) and loads `model` on `device`.
     pub fn load(model: &str, device: DeviceKind) -> Result<Self, EngineError> {
+        Self::load_with_progress(model, device, |_| {})
+    }
+
+    /// [`Engine::load`], reporting what it is doing to `on_progress`: [`LoadProgress::Resolving`]
+    /// once, [`LoadProgress::Downloading`] for each file fetched from the network, then
+    /// [`LoadProgress::LoadingWeights`]. Called on the loading thread.
+    pub fn load_with_progress(
+        model: &str,
+        device: DeviceKind,
+        on_progress: impl Fn(LoadProgress) + Send + Sync + 'static,
+    ) -> Result<Self, EngineError> {
+        let progress: ProgressSink = Arc::new(on_progress);
         // Device first: an unusable device should fail fast, before any download.
         let (device, dtype) = select_device(device)?;
-        let files = resolve(model)?;
+        progress(LoadProgress::Resolving);
+        let files = resolve_with_progress(model, &progress)?;
+        progress(LoadProgress::LoadingWeights);
         let (llama, config) = model::load_llama(&files, &device, dtype)?;
         let tokenizer = TextTokenizer::from_file(&files.tokenizer)?;
         let engine = Self::from_parts(files.id, llama, config, tokenizer, device, dtype);
