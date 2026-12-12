@@ -20,3 +20,6 @@ pub mod theme;
 pub use action::{Action, action_for};
 pub use app::{App, Overlay};
 pub use playback::{ReplayOptions, frame_delay};
+pub mod view;
+
+pub use view::view;
