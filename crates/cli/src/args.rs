@@ -36,6 +36,10 @@ pub enum Command {
 }
 
 /// Arguments of `neurotop run`.
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent command-line flags, not a state machine"
+)]
 #[derive(Debug, Args)]
 pub struct RunArgs {
     /// Hugging Face model id (`owner/name`) or path to a local model directory.
@@ -78,9 +82,14 @@ pub struct RunArgs {
     #[arg(long)]
     pub raw: bool,
 
-    /// Print the generated text to stdout instead of opening the terminal UI.
+    /// Print the generated text to stdout instead of opening the terminal UI (automatic when
+    /// stdout is not a terminal).
     #[arg(long)]
     pub plain: bool,
+
+    /// Start paused: each `n` generates one token, `space` runs on (terminal UI only).
+    #[arg(long)]
+    pub step: bool,
 }
 
 /// Compute device selectable from the command line.

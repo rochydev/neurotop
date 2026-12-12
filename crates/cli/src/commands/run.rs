@@ -1,7 +1,8 @@
 //! `neurotop run`: load a model and generate text.
 
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -9,19 +10,27 @@ use neurotop_engine::frame::ReduceConfig;
 use neurotop_engine::generate::{Engine, GenerateRequest};
 use neurotop_engine::sampling::SamplingParams;
 use neurotop_trace::Trace;
+use neurotop_tui::LiveOptions;
 
 use crate::args::RunArgs;
+use crate::worker::{self, WorkerSettings};
 
-/// Runs `neurotop run`. Until the terminal UI lands (M4) the text is streamed to stdout and
-/// progress/summary lines go to stderr, so stdout can be piped.
+/// Runs `neurotop run`: the terminal UI, or plain text on stdout with `--plain` or when stdout
+/// is not a terminal (so it can be piped).
 pub fn execute(args: RunArgs) -> Result<()> {
-    let Some(prompt) = args.prompt else {
-        bail!(
-            "`--prompt` is required for now: typing the prompt interactively arrives with the \
-             terminal UI (milestone M4)"
-        );
-    };
-    if let Some(path) = &args.record {
+    check_record_path(args.record.as_deref())?;
+    if args.plain || !std::io::stdout().is_terminal() {
+        let Some(prompt) = args.prompt.clone() else {
+            bail!("`--prompt` is required with `--plain` or when stdout is not a terminal");
+        };
+        return plain(&args, prompt);
+    }
+    live(args)
+}
+
+/// Fails before loading the model and generating, not after, if the recording cannot be saved.
+fn check_record_path(record: Option<&Path>) -> Result<()> {
+    if let Some(path) = record {
         // Fail before loading the model and generating, not after.
         if path.is_dir() {
             bail!("cannot record to `{}`: it is a directory", path.display());
@@ -35,6 +44,60 @@ pub fn execute(args: RunArgs) -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+/// The terminal UI: the model loads on the inference thread while the prompt is typed.
+fn live(args: RunArgs) -> Result<()> {
+    let device = neurotop_engine::DeviceKind::from(args.device);
+    let seed = args.seed.unwrap_or_else(seed_from_clock);
+    let (commands, events) = worker::spawn(WorkerSettings {
+        model: args.model.clone(),
+        device,
+        raw: args.raw,
+        sampling: SamplingParams {
+            temperature: args.temp,
+            top_p: args.top_p,
+            seed,
+        },
+        max_tokens: args.max_tokens,
+        logit_lens: !args.no_logit_lens,
+    })
+    .context("could not start the inference thread")?;
+    let options = LiveOptions {
+        prompt: args.prompt,
+        step: args.step,
+        recording: args.record.is_some(),
+        model: args.model,
+        device: device.to_string(),
+    };
+    let outcome = neurotop_tui::run_live(options, commands, events)?;
+    // The terminal is restored by now: these lines land on the normal screen.
+    if let Some(path) = &args.record
+        && let Some(frames) = save_recording(path, outcome.trace)?
+    {
+        eprintln!("Recorded {frames} frames to {}", path.display());
+    }
+    if let Some(error) = outcome.error {
+        bail!(error);
+    }
+    tracing::info!(seed, "live session ended");
+    Ok(())
+}
+
+/// Saves `trace` to `path` if it has at least one frame; returns how many were saved.
+fn save_recording(path: &Path, trace: Option<Trace>) -> Result<Option<usize>> {
+    let Some(trace) = trace.filter(|trace| !trace.frames.is_empty()) else {
+        return Ok(None);
+    };
+    trace
+        .save(path)
+        .with_context(|| format!("could not save trace `{}`", path.display()))?;
+    Ok(Some(trace.frames.len()))
+}
+
+/// M1's plain mode: text streamed to stdout, progress and summary lines to stderr.
+fn plain(args: &RunArgs, prompt: String) -> Result<()> {
     let seed = args.seed.unwrap_or_else(seed_from_clock);
 
     let device = neurotop_engine::DeviceKind::from(args.device);
@@ -143,6 +206,23 @@ fn seed_from_clock() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recording_is_saved_only_with_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.ntrace");
+        assert_eq!(save_recording(&path, None).unwrap(), None);
+        let mut trace = neurotop_trace::sample_trace(3, 2);
+        let empty = Trace {
+            meta: trace.meta.clone(),
+            frames: Vec::new(),
+        };
+        assert_eq!(save_recording(&path, Some(empty)).unwrap(), None);
+        assert!(!path.exists());
+        trace.frames.truncate(3);
+        assert_eq!(save_recording(&path, Some(trace.clone())).unwrap(), Some(3));
+        assert_eq!(Trace::load(&path).unwrap(), trace);
+    }
 
     #[test]
     fn probes_only_when_recording() {

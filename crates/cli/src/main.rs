@@ -3,6 +3,7 @@
 mod args;
 mod commands;
 mod logging;
+mod worker;
 
 use anyhow::Result;
 use clap::Parser;
@@ -58,10 +59,10 @@ mod tests {
     }
 
     #[test]
-    fn run_without_prompt_explains_that_interactive_input_comes_later() {
+    fn run_without_prompt_outside_a_terminal_explains_plain_mode() {
+        // cargo test captures stdout, so `run` falls back to plain mode.
         let err = dispatch(command(&["run"])).unwrap_err().to_string();
-        assert!(err.contains("--prompt"), "{err}");
-        assert!(err.contains("M4"), "{err}");
+        assert!(err.contains("--prompt") && err.contains("--plain"), "{err}");
     }
 
     #[test]

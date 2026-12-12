@@ -343,9 +343,6 @@ mod tests {
             .unwrap();
         assert!(worker.join().is_err());
         drop(guard);
-        assert_eq!(
-            events.try_recv(),
-            Err(TryRecvError::Disconnected)
-        );
+        assert_eq!(events.try_recv(), Err(TryRecvError::Disconnected));
     }
 }

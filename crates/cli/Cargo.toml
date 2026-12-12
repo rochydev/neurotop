@@ -35,6 +35,7 @@ tracing-subscriber.workspace = true
 workspace = true
 
 [dev-dependencies]
+neurotop-engine = { workspace = true, features = ["test-util"] }
 neurotop-trace = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true
 tempfile.workspace = true
