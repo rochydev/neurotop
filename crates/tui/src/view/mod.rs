@@ -1,8 +1,12 @@
 //! Drawing the app. Reads [`App`] and never changes it; anything worth testing on its own is a
 //! pure helper.
 
+mod attention;
 mod header;
+mod heatmap;
+mod layer_detail;
 mod layout;
+mod lens;
 mod next_token;
 mod output;
 mod timeline;
@@ -13,12 +17,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Borders, Paragraph, Wrap};
 
+pub use attention::strip_cells;
 pub use layout::{Areas, MIN_HEIGHT, MIN_WIDTH, areas, grid_columns};
 pub use output::wrap_tokens;
 
-use crate::App;
 use crate::text::fit_width;
 use crate::theme::palette;
+use crate::{App, Overlay};
 
 const KEYS: &str =
     "space pause · ←/→ token · ↑/↓ layer · enter neurons · +/- speed · c colors · q quit";
@@ -35,15 +40,18 @@ pub fn view(app: &App, frame: &mut Frame) {
     frame.render_widget(rounded().title(left).title_top(right.right_aligned()), area);
     output::render(app, frame, areas.output);
     next_token::render(app, frame, areas.next_token);
-    frame.render_widget(panel("Layers × neurons (MLP)"), areas.heatmap);
-    frame.render_widget(panel("Logit lens"), areas.lens);
-    frame.render_widget(panel("Attention"), areas.attention);
+    heatmap::render(app, frame, areas.heatmap);
+    lens::render(app, frame, areas.lens);
+    attention::render(app, frame, areas.attention);
     timeline::render(app, frame, areas.timeline);
     let keys = fit_width(KEYS, usize::from(areas.keys.width));
     frame.render_widget(
         Paragraph::new(keys).style(Style::new().fg(palette::DIM)),
         areas.keys,
     );
+    if app.overlay() == Some(Overlay::LayerDetail) {
+        layer_detail::render(app, frame, area);
+    }
 }
 
 /// A rounded, discreetly coloured border.

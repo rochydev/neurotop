@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use neurotop_trace::{Trace, sample_trace};
+use neurotop_tui::view::areas;
 use neurotop_tui::{Action, App, ReplayOptions, Session, view};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -96,12 +97,142 @@ fn hostile_token_texts_never_reach_the_terminal() {
 fn selected_token_is_underlined() {
     let app = settled(sample_trace(6, 3), 3);
     let buffer = draw(&app, 120, 40);
-    let underlined: String = buffer
-        .content
-        .iter()
+    let n_heads = usize::from(app.session().meta().model.n_heads);
+    let output = areas(buffer.area, n_heads).unwrap().output;
+    let underlined: String = output
+        .positions()
+        .map(|p| &buffer[p])
         .filter(|cell| cell.modifier.contains(Modifier::UNDERLINED))
         .map(ratatui::buffer::Cell::symbol)
         .collect();
     let token = &app.session().frame(3).unwrap().token.text;
     assert_eq!(underlined.trim(), token.trim());
+}
+
+#[allow(
+    clippy::unwrap_used,
+    reason = "test helper: the demo trace is committed"
+)]
+fn demo() -> Trace {
+    Trace::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../traces/demo.ntrace"
+    )))
+    .unwrap()
+}
+
+#[test]
+fn demo_100x30() {
+    insta::assert_snapshot!(render(&settled(demo(), 12), 100, 30));
+}
+
+#[test]
+fn demo_140x42() {
+    insta::assert_snapshot!(render(&settled(demo(), 12), 140, 42));
+}
+
+#[test]
+fn demo_200x56() {
+    insta::assert_snapshot!(render(&settled(demo(), 12), 200, 56));
+}
+
+#[test]
+fn demo_layer_detail_140x42() {
+    let mut app = settled(demo(), 12);
+    app.update(Action::ToggleLayerDetail);
+    insta::assert_snapshot!(render(&app, 140, 42));
+}
+
+#[test]
+fn lens_missing_120x40() {
+    let mut trace = sample_trace(6, 3);
+    for layer in trace.frames.iter_mut().flat_map(|f| &mut f.layers) {
+        layer.lens = None;
+    }
+    insta::assert_snapshot!(render(&settled(trace, 3), 120, 40));
+}
+
+#[test]
+fn crystallization_is_starred() {
+    let trace = demo();
+    let (k, layer) = trace
+        .frames
+        .iter()
+        .enumerate()
+        .find_map(|(k, f)| neurotop_tui::crystallization_layer(f).map(|l| (k, l)))
+        .expect("the demo has a frame whose prediction crystallises");
+    let mut app = settled(trace, k);
+    while app.layer() > layer {
+        app.update(Action::LayerUp);
+    }
+    while app.layer() < layer {
+        app.update(Action::LayerDown);
+    }
+    let out = render(&app, 140, 42);
+    let starred: Vec<&str> = out.lines().filter(|l| l.contains('★')).collect();
+    assert_eq!(starred.len(), 1, "{out}");
+    assert!(
+        starred[0].contains(&format!("L{layer:02}")),
+        "{}",
+        starred[0]
+    );
+}
+
+#[test]
+fn heatmap_cell_colors_follow_the_colormap() {
+    use neurotop_tui::theme::Colormap;
+    use ratatui::layout::{Position, Rect};
+    let mut trace = sample_trace(6, 3);
+    for frame in &mut trace.frames {
+        let buckets = &mut frame.layers[0].mlp_buckets;
+        buckets.fill(0.0);
+        buckets[0] = 10.0;
+    }
+    let mut app = settled(trace, 3);
+    let n_heads = usize::from(app.session().meta().model.n_heads);
+    let heatmap = areas(Rect::new(0, 0, 120, 40), n_heads).unwrap().heatmap;
+    // Inside the border, after the 5-column gutter: layer 0 (top half) of the first column.
+    let cell = Position::new(heatmap.x + 1 + 5, heatmap.y + 1);
+    let buffer = draw(&app, 120, 40);
+    assert_eq!(buffer[cell].symbol(), "▀");
+    assert_eq!(buffer[cell].fg, Colormap::Viridis.sample(1.0));
+    app.update(Action::CycleColormap);
+    assert_eq!(draw(&app, 120, 40)[cell].fg, Colormap::Magma.sample(1.0));
+}
+
+#[test]
+fn inconsistent_traces_render_without_panicking() {
+    let mut trace = sample_trace(6, 3);
+    trace.meta.model.n_layers = 40;
+    trace.frames[1].layers.truncate(1);
+    trace.frames[2].candidates.clear();
+    for layer in &mut trace.frames[3].layers {
+        layer.heads.clear();
+        layer.top_neurons.clear();
+    }
+    for target in trace.frames[4]
+        .layers
+        .iter_mut()
+        .flat_map(|l| &mut l.heads)
+        .flat_map(|h| &mut h.top)
+    {
+        target.position = 10_000;
+    }
+    let frame = &mut trace.frames[5];
+    frame.prob = f32::NAN;
+    frame.entropy_bits = f32::INFINITY;
+    for layer in &mut frame.layers {
+        layer.mlp_buckets.fill(f32::NAN);
+        layer.resid_delta = f32::INFINITY;
+        layer.mlp_buckets.push(f32::NEG_INFINITY);
+        for n in &mut layer.top_neurons {
+            n.value = f32::NAN;
+        }
+    }
+    for k in 0..6 {
+        let mut app = settled(trace.clone(), k);
+        draw(&app, 120, 40);
+        app.update(Action::ToggleLayerDetail);
+        draw(&app, 120, 40);
+    }
 }
