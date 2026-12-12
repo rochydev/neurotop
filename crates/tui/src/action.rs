@@ -66,6 +66,10 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return (key.code == KeyCode::Char('c')).then_some(Action::Quit);
     }
+    // Alt chords belong to the terminal or the window manager (Alt+Tab), never to the app.
+    if key.modifiers.contains(KeyModifiers::ALT) {
+        return None;
+    }
     Some(match key.code {
         KeyCode::Char(' ') => Action::TogglePause,
         KeyCode::Char('n') => Action::Step,
@@ -128,6 +132,25 @@ mod tests {
         let shifted =
             KeyEvent::new_with_kind(KeyCode::Char('?'), KeyModifiers::SHIFT, KeyEventKind::Press);
         assert_eq!(action_for(shifted), Some(Action::ToggleHelp));
+    }
+
+    #[test]
+    fn alt_chords_do_nothing() {
+        for code in [
+            KeyCode::Tab,
+            KeyCode::Char('q'),
+            KeyCode::Left,
+            KeyCode::Char('v'),
+        ] {
+            let alt = KeyEvent::new_with_kind(code, KeyModifiers::ALT, KeyEventKind::Press);
+            assert_eq!(action_for(alt), None, "{code:?}");
+        }
+        let ctrl_c = KeyEvent::new_with_kind(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+            KeyEventKind::Press,
+        );
+        assert_eq!(action_for(ctrl_c), Some(Action::Quit));
     }
 
     #[test]

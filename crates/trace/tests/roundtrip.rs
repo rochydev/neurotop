@@ -142,6 +142,31 @@ fn version_1_fixture_migrates() {
 }
 
 #[test]
+fn version_1_migration_keeps_unchanged_fields() {
+    let migrated = Trace::load(&fixture("v1.ntrace")).unwrap();
+    let expected = sample_trace(2, 2);
+    for (got, want) in migrated.frames.iter().zip(&expected.frames) {
+        assert_eq!(got.position, want.position);
+        assert_eq!(got.token, want.token);
+        assert_eq!(got.prob, want.prob);
+        assert_eq!(got.candidates, want.candidates);
+        assert_eq!(got.entropy_bits, want.entropy_bits);
+        assert_eq!(got.timing, want.timing);
+        assert_eq!(got.layers.len(), want.layers.len());
+        for (g, w) in got.layers.iter().zip(&want.layers) {
+            assert_eq!(g.resid_norm, w.resid_norm);
+            assert_eq!(g.resid_delta, w.resid_delta);
+            assert_eq!(g.mlp_buckets, w.mlp_buckets);
+            assert_eq!(g.top_neurons, w.top_neurons);
+            assert_eq!(g.heads.len(), w.heads.len());
+            for (gh, wh) in g.heads.iter().zip(&w.heads) {
+                assert_eq!(gh.entropy_bits, wh.entropy_bits);
+            }
+        }
+    }
+}
+
+#[test]
 fn version_2_fixture_still_loads() {
     assert_eq!(
         Trace::load(&fixture("v2.ntrace")).unwrap(),

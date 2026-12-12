@@ -354,6 +354,9 @@ impl App {
     fn sync_selection(&mut self) {
         if self.following {
             self.selected = self.session.revealed().checked_sub(1);
+        } else if self.selected.is_none() && self.session.revealed() > 0 {
+            // The user went to the start before any token existed: that is the first one.
+            self.selected = Some(0);
         }
         let target = self
             .selected
@@ -841,6 +844,23 @@ mod tests {
             View::Full,
             "a small window does not change the choice"
         );
+    }
+
+    #[test]
+    fn left_before_the_first_frame_still_selects_it() {
+        let trace = sample_trace(3, 3);
+        for action in [Action::PrevToken, Action::FirstToken] {
+            let mut app = App::live(Session::live(trace.meta.clone()), false);
+            app.update(action);
+            app.push_frame(trace.frames[0].clone());
+            assert_eq!(app.selected(), Some(0), "{action:?}");
+            app.push_frame(trace.frames[1].clone());
+            assert_eq!(
+                app.selected(),
+                Some(0),
+                "{action:?}: stays where the user went"
+            );
+        }
     }
 
     #[test]

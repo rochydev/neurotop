@@ -164,7 +164,15 @@ fn degenerate_sizes_do_not_panic() {
 }
 
 fn hostile_trace() -> Trace {
-    const NASTY: [&str; 6] = ["\u{1b}[2J", "\n", "\t", "日本語", "", "\u{7}bell"];
+    const NASTY: [&str; 7] = [
+        "\u{1b}[2J",
+        "\n",
+        "\t",
+        "日本語",
+        "",
+        "\u{7}bell",
+        "\u{202e}evil",
+    ];
     let mut trace = sample_trace(6, 3);
     "evil \u{1b}]0;title\u{7} prompt".clone_into(&mut trace.meta.prompt);
     for (i, token) in trace.meta.prompt_tokens.iter_mut().enumerate() {
@@ -187,8 +195,69 @@ fn hostile_trace() -> Trace {
 #[test]
 fn hostile_token_texts_never_reach_the_terminal() {
     let out = render(&settled(hostile_trace(), 5), 120, 40);
-    assert!(!out.contains('\u{1b}') && !out.contains('\u{7}'), "{out}");
+    assert!(
+        !out.contains('\u{1b}') && !out.contains('\u{7}') && !out.contains('\u{202e}'),
+        "{out}"
+    );
     insta::assert_snapshot!(out);
+}
+
+#[test]
+fn selected_blank_tokens_are_marked() {
+    for (text, marker) in [("\n", "⏎"), ("", "∅"), ("  ", "␣")] {
+        let mut trace = sample_trace(6, 3);
+        text.clone_into(&mut trace.frames[3].token.text);
+        let app = settled(trace, 3);
+        let buffer = draw(&app, 120, 40);
+        let n_heads = usize::from(app.session().meta().model.n_heads);
+        let output = areas(buffer.area, n_heads).unwrap().output;
+        let marked = output
+            .positions()
+            .map(|p| &buffer[p])
+            .any(|cell| cell.symbol() == marker && cell.modifier.contains(Modifier::REVERSED));
+        assert!(marked, "no reversed {marker} for {text:?}");
+    }
+}
+
+#[test]
+fn lens_title_is_never_cut_at_100x30() {
+    let mut trace = demo();
+    "a-very-long-token-indeed".clone_into(&mut trace.frames[12].token.text);
+    let buffer = draw(&settled(trace, 12), 100, 30);
+    let n_heads = 15;
+    let lens = areas(buffer.area, n_heads).unwrap().lens;
+    let title: String = (lens.x..lens.right())
+        .map(|x| buffer[(x, lens.y)].symbol().to_owned())
+        .collect();
+    assert!(title.contains("”)"), "{title}");
+}
+
+#[test]
+fn layer_detail_clamps_hostile_labels() {
+    let mut trace = sample_trace(6, 3);
+    for frame in &mut trace.frames {
+        for layer in &mut frame.layers {
+            if let Some(first) = layer.top_neurons.first_mut() {
+                first.index = u32::MAX;
+                first.value = f32::NAN;
+            }
+            if let Some(second) = layer.top_neurons.get_mut(1) {
+                second.value = 3.0e30;
+            }
+        }
+    }
+    let mut app = settled(trace, 3);
+    app.update(Action::ToggleLayerDetail);
+    let screen = render(&app, 120, 40);
+    assert!(
+        screen.contains("999999+") && screen.contains('—'),
+        "{screen}"
+    );
+    assert!(
+        !screen.contains("NaN") && !screen.contains("4294967295"),
+        "{screen}"
+    );
+    assert!(!screen.contains("000000000000"), "{screen}");
 }
 
 #[test]

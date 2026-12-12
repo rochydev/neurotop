@@ -20,8 +20,30 @@ const GUTTER: usize = 6;
 const SHOWN: usize = 3;
 /// The crystallization column: a space and [`chosen_label`].
 const CHOSEN: usize = 7;
-/// Narrowest panel interior that still shows the crystallization column.
-const CHOSEN_MIN_WIDTH: usize = 31;
+/// Narrowest token column worth keeping when the crystallization column takes room.
+const MIN_COLUMN: usize = 8;
+
+/// Width of the crystallization column for a panel interior this wide: [`CHOSEN`] when the
+/// three token columns still get [`MIN_COLUMN`] each beside it, otherwise 0 (not drawn).
+fn chosen_width(width: usize) -> usize {
+    if width >= GUTTER + CHOSEN + SHOWN * MIN_COLUMN {
+        CHOSEN
+    } else {
+        0
+    }
+}
+
+/// The panel title, naming the chosen token when it fits in `inner_width` columns.
+fn title(token: Option<&str>, inner_width: usize) -> String {
+    // ` Logit lens · p(“` and `”) ` around the token: 20 columns.
+    match token {
+        Some(token) if inner_width > 20 => format!(
+            "Logit lens · p(“{}”)",
+            fit_width(&display_token(token), (inner_width - 20).min(12))
+        ),
+        _ => "Logit lens".to_owned(),
+    }
+}
 const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
 /// One of eight bar heights for a probability; blank for 0, negative or NaN.
@@ -63,18 +85,10 @@ pub fn chosen_label(chosen: Option<LensRank>) -> String {
 
 pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
     let data = app.selected().and_then(|i| app.session().frame(i));
-    let title = data
+    let token = data
         .filter(|f| f.layers.iter().any(|l| l.lens.is_some()))
-        .map_or_else(
-            || "Logit lens".to_owned(),
-            |f| {
-                format!(
-                    "Logit lens · p(“{}”)",
-                    fit_width(&display_token(&f.token.text), 12)
-                )
-            },
-        );
-    let block = panel(title);
+        .map(|f| f.token.text.as_str());
+    let block = panel(title(token, usize::from(area.width.saturating_sub(2))));
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let dim = |text: &str| {
@@ -92,7 +106,7 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
     }
     let crystal = crystallization_layer(data);
     let width = usize::from(inner.width);
-    let chosen_width = if width >= CHOSEN_MIN_WIDTH { CHOSEN } else { 0 };
+    let chosen_width = chosen_width(width);
     let column = width.saturating_sub(GUTTER + chosen_width) / SHOWN;
     let rows = usize::from(inner.height);
     // Keep both the selected and the crystallization layer in view when they fit. When they do
@@ -164,8 +178,33 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
 
 #[cfg(test)]
 mod tests {
-
     use super::*;
+
+    #[test]
+    fn lens_column_keeps_token_columns_readable() {
+        // 120 columns give the lens a 33-column interior: no room for the column.
+        assert_eq!(chosen_width(33), 0);
+        assert_eq!(chosen_width(36), 0);
+        assert_eq!(chosen_width(37), CHOSEN);
+        for width in 0..120 {
+            let chosen = chosen_width(width);
+            let column = width.saturating_sub(GUTTER + chosen) / SHOWN;
+            assert!(chosen == 0 || column >= MIN_COLUMN, "{width}: {column}");
+        }
+    }
+
+    #[test]
+    fn title_fits_its_panel() {
+        for width in 0..60 {
+            let shown = format!(" {} ", title(Some("a-very-long-token"), width));
+            assert!(
+                shown.width() <= width.max(" Logit lens ".width()),
+                "{width}: {shown}"
+            );
+        }
+        assert_eq!(title(Some("Paris"), 40), "Logit lens · p(“Paris”)");
+        assert_eq!(title(None, 40), "Logit lens");
+    }
 
     #[test]
     fn chosen_label_formats_and_clamps() {

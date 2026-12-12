@@ -171,7 +171,9 @@ fn split_atoms(text: &str, owner: Owner, atoms: &mut Vec<Atom>) {
             .chars()
             .map(|c| match c {
                 '\t' => ' ',
-                c if c.is_control() => char::REPLACEMENT_CHARACTER,
+                c if c.is_control() || crate::text::is_bidi_control(c) => {
+                    char::REPLACEMENT_CHARACTER
+                }
                 c => c,
             })
             .collect();
@@ -251,17 +253,29 @@ impl Wrapper {
     }
 }
 
+/// A visible stand-in for a token that shows nothing (empty, spaces, line breaks): `∅`, `␣`
+/// or `⏎`, drawn in front of it when it is selected so the selection can be seen.
+fn blank_marker(text: &str) -> Option<String> {
+    text.chars()
+        .all(char::is_whitespace)
+        .then(|| crate::text::display_token(text))
+}
+
 pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
     let block = panel("Output");
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let session = app.session();
-    let tokens: Vec<&str> = (0..session.revealed())
-        .filter_map(|i| session.frame(i))
-        .map(|f| f.token.text.as_str())
+    let texts: Vec<std::borrow::Cow<str>> = (0..session.revealed())
+        .filter_map(|i| session.frame(i).map(|f| (i, f.token.text.as_str())))
+        .map(|(i, text)| match blank_marker(text) {
+            Some(marker) if app.selected() == Some(i) => format!("{marker}{text}").into(),
+            _ => text.into(),
+        })
         .collect();
+    let tokens: Vec<&str> = texts.iter().map(AsRef::as_ref).collect();
     let (lines, selected_line) = wrap_tokens(
-        &session.prompt_pieces(),
+        session.prompt_pieces(),
         &tokens,
         usize::from(inner.width),
         app.selected(),
@@ -300,6 +314,9 @@ fn style_for(app: &App, owner: Owner, tints: &[(u32, Tint)]) -> Style {
             let mut style = Style::new().fg(confidence_color(app.colormap(), prob));
             if app.selected() == Some(index) {
                 style = style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+                if frame.is_some_and(|f| blank_marker(&f.token.text).is_some()) {
+                    style = style.add_modifier(Modifier::REVERSED);
+                }
             }
             (style, frame.map(|f| f.position))
         }
@@ -328,6 +345,16 @@ mod tests {
     use neurotop_trace::{AttnTarget, HeadFrame, sample_trace};
 
     use super::*;
+
+    #[test]
+    fn bidi_controls_never_reach_the_output() {
+        let (lines, _) = wrap_tokens(&[], &["a\u{202e}b", " c\u{2066}"], 20, None);
+        let text: String = lines.iter().flatten().map(|(t, _)| t.as_str()).collect();
+        assert!(
+            !text.contains('\u{202e}') && !text.contains('\u{2066}'),
+            "{text:?}"
+        );
+    }
     use crate::PromptPiece;
 
     fn seg(text: &str, owner: Owner) -> (String, Owner) {

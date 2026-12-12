@@ -11,6 +11,26 @@ use crate::App;
 use crate::draw::bar;
 use crate::theme::palette;
 
+/// A neuron index, at most 7 columns: larger ones (only in a damaged trace) read `999999+`.
+fn neuron_index(index: u32) -> String {
+    if index > 999_999 {
+        "999999+".to_owned()
+    } else {
+        index.to_string()
+    }
+}
+
+/// An activation, at most 8 columns: `—` when not a number, scientific when large.
+fn neuron_value(value: f32) -> String {
+    if !value.is_finite() {
+        "—".to_owned()
+    } else if value.abs() >= 1.0e4 {
+        format!("{value:+.1e}")
+    } else {
+        format!("{value:+.2}")
+    }
+}
+
 pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
     let popup = area.centered(Constraint::Percentage(60), Constraint::Percentage(60));
     let block = panel(format!("Layer {:02} · top neurons", app.layer()));
@@ -50,7 +70,7 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
         let fraction = neuron.value.abs() / peak;
         lines.push(Line::from(vec![
             Span::styled(
-                format!("#{:>5} ", neuron.index),
+                format!("#{:>5} ", neuron_index(neuron.index)),
                 Style::new().fg(palette::DIM),
             ),
             Span::styled(
@@ -58,7 +78,7 @@ pub(super) fn render(app: &App, frame: &mut Frame, area: Rect) {
                 Style::new().fg(app.colormap().sample(fraction)),
             ),
             Span::styled(
-                format!(" {:+.2}", neuron.value),
+                format!(" {}", neuron_value(neuron.value)),
                 Style::new().fg(palette::TEXT),
             ),
         ]));

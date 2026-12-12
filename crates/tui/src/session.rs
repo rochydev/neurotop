@@ -20,6 +20,8 @@ pub struct Session {
     revealed: usize,
     /// Per layer, the largest finite |MLP bucket| among the revealed frames.
     layer_max: Vec<f32>,
+    /// The prompt as the Output panel shows it, computed once from the metadata.
+    prompt_pieces: Vec<PromptPiece>,
 }
 
 /// A piece of the prompt as the Output panel shows it.
@@ -48,10 +50,12 @@ impl Session {
     #[must_use]
     pub fn new(mut trace: Trace) -> Self {
         trace.frames.iter_mut().for_each(cap_shapes);
+        let prompt_pieces = prompt_pieces(&trace.meta);
         Self {
             trace,
             revealed: 0,
             layer_max: Vec::new(),
+            prompt_pieces,
         }
     }
 
@@ -159,48 +163,13 @@ impl Session {
     /// The prompt as the Output panel shows it, token by token so attention can be drawn on it.
     ///
     /// A raw prompt (its tokens spell `meta.prompt`) gives one piece per token. A chat-templated
-    /// prompt gives only the tokens that overlap the user's text (the last place it appears),
-    /// cut to that text, then an untagged blank line. When the user's text cannot be found in
+    /// prompt gives only the tokens that overlap the user's text, cut to that text (the last
+    /// place it appears whole tokens, else the last place at all), then an untagged blank line. When the user's text cannot be found in
     /// the tokens (e.g. a token decodes to part of a character), the prompt is one untagged
     /// piece followed by the blank line.
     #[must_use]
-    pub fn prompt_pieces(&self) -> Vec<PromptPiece> {
-        let meta = &self.trace.meta;
-        let joined: String = meta.prompt_tokens.iter().map(|t| t.text.as_str()).collect();
-        let positioned = |range: std::ops::Range<usize>| {
-            let mut pieces = Vec::new();
-            let mut start = 0;
-            for (position, token) in (0u32..).zip(&meta.prompt_tokens) {
-                let end = start + token.text.len();
-                let (from, to) = (start.max(range.start), end.min(range.end));
-                if from < to {
-                    pieces.push(PromptPiece {
-                        position: Some(position),
-                        text: joined[from..to].to_owned(),
-                    });
-                }
-                start = end;
-            }
-            pieces
-        };
-        if joined == meta.prompt {
-            return positioned(0..joined.len());
-        }
-        let gap = PromptPiece {
-            position: None,
-            text: "\n\n".to_owned(),
-        };
-        match joined.rfind(meta.prompt.as_str()) {
-            Some(at) => {
-                let mut pieces = positioned(at..at + meta.prompt.len());
-                pieces.push(gap);
-                pieces
-            }
-            None => vec![PromptPiece {
-                position: None,
-                text: format!("{}\n\n", meta.prompt),
-            }],
-        }
+    pub fn prompt_pieces(&self) -> &[PromptPiece] {
+        &self.prompt_pieces
     }
 
     /// Text of the token at `position` (prompt or visible generated token).
@@ -288,6 +257,58 @@ fn cap_shapes(frame: &mut TokenFrame) {
     }
 }
 
+/// See [`Session::prompt_pieces`].
+fn prompt_pieces(meta: &TraceMeta) -> Vec<PromptPiece> {
+    let joined: String = meta.prompt_tokens.iter().map(|t| t.text.as_str()).collect();
+    let positioned = |range: std::ops::Range<usize>| {
+        let mut pieces = Vec::new();
+        let mut start = 0;
+        for (position, token) in (0u32..).zip(&meta.prompt_tokens) {
+            let end = start + token.text.len();
+            let (from, to) = (start.max(range.start), end.min(range.end));
+            if from < to {
+                pieces.push(PromptPiece {
+                    position: Some(position),
+                    text: joined[from..to].to_owned(),
+                });
+            }
+            start = end;
+        }
+        pieces
+    };
+    if joined == meta.prompt {
+        return positioned(0..joined.len());
+    }
+    let gap = PromptPiece {
+        position: None,
+        text: "\n\n".to_owned(),
+    };
+    // Token boundaries, as byte offsets into `joined`.
+    let mut boundaries = vec![0];
+    boundaries.extend(meta.prompt_tokens.iter().scan(0, |end, t| {
+        *end += t.text.len();
+        Some(*end)
+    }));
+    let whole = joined
+        .rmatch_indices(meta.prompt.as_str())
+        .map(|(at, _)| at)
+        .find(|&at| {
+            boundaries.binary_search(&at).is_ok()
+                && boundaries.binary_search(&(at + meta.prompt.len())).is_ok()
+        });
+    match whole.or_else(|| joined.rfind(meta.prompt.as_str())) {
+        Some(at) => {
+            let mut pieces = positioned(at..at + meta.prompt.len());
+            pieces.push(gap);
+            pieces
+        }
+        None => vec![PromptPiece {
+            position: None,
+            text: format!("{}\n\n", meta.prompt),
+        }],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use neurotop_trace::sample_trace;
@@ -350,6 +371,42 @@ mod tests {
                 piece(Some(4), " there"),
                 piece(None, "\n\n")
             ]
+        );
+    }
+
+    const CHATML: [&str; 11] = [
+        "<|im_start|>",
+        "user",
+        "\n",
+        "is",
+        "<|im_end|>",
+        "\n",
+        "<|im_start|>",
+        "assistant",
+        "\n",
+        "",
+        "",
+    ];
+
+    #[test]
+    fn short_prompt_matches_the_users_token_not_the_template() {
+        // "is" also hides inside "assistant", after the user's text.
+        assert_eq!(
+            with_prompt(&CHATML, "is").prompt_pieces(),
+            [piece(Some(3), "is"), piece(None, "\n\n")]
+        );
+        assert_eq!(
+            with_prompt(&CHATML, "user").prompt_pieces(),
+            [piece(Some(1), "user"), piece(None, "\n\n")]
+        );
+    }
+
+    #[test]
+    fn token_straddling_the_end_of_the_prompt_is_cut() {
+        let s = with_prompt(&["<s>", "user", "\n", "Hi!\n", "</s>"], "Hi");
+        assert_eq!(
+            s.prompt_pieces(),
+            [piece(Some(3), "Hi"), piece(None, "\n\n")]
         );
     }
 
