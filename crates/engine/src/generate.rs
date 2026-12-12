@@ -11,7 +11,7 @@ use neurotop_trace::{
     FORMAT_VERSION, ModelInfo, Sampling, Timing, TokenFrame, TokenText, TraceMeta,
 };
 
-use crate::frame::{ReduceConfig, Step, build_frame};
+use crate::frame::{LensRows, ReduceConfig, Step, build_frame, lens_rows};
 use crate::model::llama::{Cache, Config, Llama, LlamaEosToks};
 use crate::probe::Recorder;
 use crate::sampling::{Sampler, SamplingParams};
@@ -256,6 +256,38 @@ impl Engine {
         }
     }
 
+    /// One forward pass: the next-token logits on the host, and the logit lens when the probes
+    /// ask for it. Copying the logits to the host also waits for the device, so the time taken
+    /// until this returns is the forward pass's real duration on GPUs too.
+    fn forward_step(
+        &self,
+        x: &Tensor,
+        index_pos: usize,
+        cache: &mut Cache,
+        recorder: &mut Recorder,
+        probes: Option<&ReduceConfig>,
+    ) -> Result<(Vec<f32>, Option<LensRows>), EngineError> {
+        Ok(match probes {
+            // The lens's last row is the model's own prediction: no separate head.
+            Some(cfg) if cfg.logit_lens => {
+                recorder.clear();
+                self.model
+                    .forward_hidden_probed(x, index_pos, cache, recorder)?;
+                let (logits, rows) = lens_rows(recorder, &self.model)?;
+                (logits, Some(rows))
+            }
+            Some(_) => {
+                recorder.clear();
+                let logits = self.model.forward_probed(x, index_pos, cache, recorder)?;
+                (logits.squeeze(0)?.to_vec1::<f32>()?, None)
+            }
+            None => {
+                let logits = self.model.forward(x, index_pos, cache)?;
+                (logits.squeeze(0)?.to_vec1::<f32>()?, None)
+            }
+        })
+    }
+
     /// Generates up to `req.max_tokens` tokens, calling `on_token` for each one. Returning
     /// `ControlFlow::Break` from the callback stops generation early.
     pub fn generate(
@@ -291,16 +323,13 @@ impl Engine {
         for step in 0..req.max_tokens {
             let step_start = Instant::now();
             let x = Tensor::new(input.as_slice(), &self.device)?.unsqueeze(0)?;
-            let logits = if req.probes.is_some() {
-                recorder.clear();
-                self.model
-                    .forward_probed(&x, index_pos, &mut cache, &mut recorder)?
-            } else {
-                self.model.forward(&x, index_pos, &mut cache)?
-            };
-            // Copying the logits to the host also waits for the device, so this is the
-            // forward pass's real duration on GPUs too.
-            let logits = logits.squeeze(0)?.to_vec1::<f32>()?;
+            let (logits, lens) = self.forward_step(
+                &x,
+                index_pos,
+                &mut cache,
+                &mut recorder,
+                req.probes.as_ref(),
+            )?;
             let forward_ms = step_start.elapsed().as_secs_f32() * 1000.0;
             index_pos += input.len();
             let id = sampler.sample(&logits);
@@ -326,6 +355,7 @@ impl Engine {
                             reduce_ms: 0.0,
                             tokens_per_sec: 0.0,
                         },
+                        lens: lens.as_ref(),
                     };
                     build_frame(&recorder, &self.model, inputs, &text_of, cfg)
                 })

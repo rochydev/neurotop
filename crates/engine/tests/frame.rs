@@ -6,7 +6,7 @@ mod common;
 
 use candle_core::{DType, Device, Tensor};
 use common::{PROMPT, VOCAB, input, tiny_pair};
-use neurotop_engine::frame::{ReduceConfig, Step, build_frame};
+use neurotop_engine::frame::{ReduceConfig, Step, build_frame, lens_rows};
 use neurotop_engine::model::llama::Cache;
 use neurotop_engine::probe::Recorder;
 use neurotop_engine::reduce::l2_distance;
@@ -35,7 +35,12 @@ fn run(cfg: &ReduceConfig) -> Run {
         .to_vec1()
         .unwrap();
     let chosen = 42;
+    // The lens is computed apart from the logits above, so tests can compare the two.
+    let rows = cfg
+        .logit_lens
+        .then(|| lens_rows(&recorder, &pair.ours).unwrap().1);
     let step = Step {
+        lens: rows.as_ref(),
         logits: &logits,
         chosen,
         chosen_text: "<42>".to_owned(),
@@ -187,6 +192,97 @@ fn lens_ranks_the_chosen_token_in_every_layer() {
 }
 
 #[test]
+fn forward_probed_is_hidden_then_head() {
+    let pair = tiny_pair(false);
+    let forward = |hidden_then_head: bool| {
+        let mut cache = Cache::new(true, DType::F32, &pair.cfg, &Device::Cpu).unwrap();
+        let mut recorder = Recorder::new(LAYERS);
+        let x = input(&PROMPT);
+        if hidden_then_head {
+            let hidden = pair
+                .ours
+                .forward_hidden_probed(&x, 0, &mut cache, &mut recorder)
+                .unwrap();
+            assert_eq!(hidden.dims(), [1, 64]);
+            pair.ours.head(&hidden).unwrap()
+        } else {
+            pair.ours
+                .forward_probed(&x, 0, &mut cache, &mut recorder)
+                .unwrap()
+        }
+    };
+    let (a, b) = (forward(false), forward(true));
+    assert_eq!(b.dims(), [1, VOCAB]);
+    assert!(common::max_abs_diff(&a, &b) <= 1e-6);
+}
+
+#[test]
+fn lens_rows_last_row_is_the_models_logits() {
+    // One pair: `tiny_pair` draws new random weights on every call.
+    let pair = tiny_pair(false);
+    let mut cache = Cache::new(true, DType::F32, &pair.cfg, &Device::Cpu).unwrap();
+    let mut recorder = Recorder::new(LAYERS);
+    let logits: Vec<f32> = pair
+        .ours
+        .forward_probed(&input(&PROMPT), 0, &mut cache, &mut recorder)
+        .unwrap()
+        .squeeze(0)
+        .unwrap()
+        .to_vec1()
+        .unwrap();
+    let (lens_logits, rows) = lens_rows(&recorder, &pair.ours).unwrap();
+    assert_eq!(rows.n_layers(), LAYERS);
+    assert!(rows.layer(LAYERS).is_none());
+    let diff = logits
+        .iter()
+        .zip(&lens_logits)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f32::max);
+    assert!(diff <= 1e-4, "{diff}");
+    let last = rows.layer(LAYERS - 1).unwrap();
+    let expected = softmax(&logits);
+    assert!(
+        last.iter()
+            .zip(&expected)
+            .all(|(a, b)| (a - b).abs() <= 1e-5)
+    );
+}
+
+#[test]
+fn lens_rows_for_another_model_shape_are_an_error() {
+    let Run { recorder, .. } = run(&with_lens());
+    let pair = tiny_pair(false);
+    let (_, rows) = lens_rows(&recorder, &pair.ours).unwrap();
+    let mut short = Recorder::new(LAYERS);
+    let mut cache = Cache::new(true, DType::F32, &pair.cfg, &Device::Cpu).unwrap();
+    let logits: Vec<f32> = pair
+        .ours
+        .forward_probed(&input(&PROMPT), 0, &mut cache, &mut short)
+        .unwrap()
+        .squeeze(0)
+        .unwrap()
+        .to_vec1()
+        .unwrap();
+    // A frame of a 3-layer model cannot take lens rows of the wrong layer count.
+    let one_layer =
+        neurotop_engine::frame::LensRows::from_rows(vec![rows.layer(0).unwrap().to_vec()]);
+    let step = Step {
+        logits: &logits,
+        chosen: 1,
+        chosen_text: String::new(),
+        position: PROMPT.len(),
+        timing: Timing {
+            forward_ms: 0.0,
+            reduce_ms: 0.0,
+            tokens_per_sec: 0.0,
+        },
+        lens: Some(&one_layer),
+    };
+    let err = build_frame(&short, &pair.ours, step, &|_| String::new(), &with_lens()).unwrap_err();
+    assert!(err.to_string().contains("lens"), "{err}");
+}
+
+#[test]
 fn resid_norm_and_delta_match_manual_computation() {
     let Run {
         frame, recorder, ..
@@ -236,6 +332,7 @@ fn incomplete_recorder_is_an_error() {
             reduce_ms: 0.0,
             tokens_per_sec: 0.0,
         },
+        lens: None,
     };
     let result = build_frame(
         &recorder,

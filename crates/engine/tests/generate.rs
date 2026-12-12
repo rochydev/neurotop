@@ -187,6 +187,57 @@ fn tiny_traced_generation_matches_untraced() {
 }
 
 #[test]
+fn last_lens_layer_is_the_models_distribution() {
+    let engine = common::tiny_engine();
+    let (tokens, _) = run(
+        &engine,
+        &traced(request("t3 t14 t15", true, 0.7, 5, 6), true),
+    );
+    for token in tokens {
+        let frame = token.frame.unwrap();
+        let last = frame.layers.last().unwrap().lens.as_ref().unwrap();
+        assert_eq!(last.top[0].id, frame.candidates[0].id);
+        assert!((last.top[0].prob - frame.candidates[0].prob).abs() <= 1e-4);
+        let chosen = last.chosen.unwrap();
+        assert!((chosen.prob - frame.prob).abs() <= 1e-4);
+    }
+}
+
+#[test]
+fn greedy_tokens_match_with_and_without_lens() {
+    let engine = common::tiny_engine();
+    let plain = request("t7 t8 t9", true, 0.0, 1, 12);
+    let ids = |lens| {
+        run(&engine, &traced(plain.clone(), lens))
+            .0
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(true), ids(false));
+}
+
+#[test]
+fn chosen_rank_is_one_where_the_lens_top_is_the_token() {
+    let engine = common::tiny_engine();
+    let (tokens, _) = run(
+        &engine,
+        &traced(request("t3 t14 t15", true, 0.0, 1, 6), true),
+    );
+    for token in tokens {
+        let frame = token.frame.unwrap();
+        for lens in frame.layers.iter().map(|l| l.lens.as_ref().unwrap()) {
+            let chosen = lens.chosen.unwrap();
+            assert_eq!(
+                lens.top[0].id == frame.token.id,
+                chosen.rank == 1,
+                "{lens:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tiny_frames_follow_the_reduce_config() {
     let engine = common::tiny_engine();
     let (tokens, _) = run(&engine, &traced(request("t1 t2", true, 0.0, 1, 3), false));

@@ -209,7 +209,8 @@ pub struct AttnTarget {
 /// Timings of one generation step.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Timing {
-    /// Model forward pass, in milliseconds.
+    /// Model forward pass, in milliseconds: until the next-token logits are on the host. With
+    /// the logit lens on, that includes the lens, which computes those logits.
     pub forward_ms: f32,
     /// Reducing activations into this frame, in milliseconds.
     pub reduce_ms: f32,

@@ -113,20 +113,33 @@ pub fn rank_of(probs: &[f32], id: u32) -> Option<(u32, f32)> {
     if !p.is_finite() {
         return None;
     }
-    let ahead = probs
+    // `total_cmp` order, like `top_k`, written as branch-free integer comparisons that the
+    // compiler vectorizes: it runs once per layer over the whole vocabulary.
+    let key = total_order_key(p);
+    let greater = probs
         .iter()
-        .enumerate()
-        // `total_cmp`, like `top_k`'s ordering.
-        .filter(|&(j, &q)| {
-            q.is_finite()
-                && match q.total_cmp(&p) {
-                    Ordering::Greater => true,
-                    Ordering::Equal => j < index,
-                    Ordering::Less => false,
-                }
-        })
+        .filter(|q| q.is_finite() && total_order_key(**q) > key)
         .count();
-    Some((u32::try_from(ahead + 1).unwrap_or(u32::MAX), p))
+    // Equal in the total order means the same bits; such values are finite like `p`.
+    let tied_before = probs[..index]
+        .iter()
+        .filter(|q| q.to_bits() == p.to_bits())
+        .count();
+    Some((
+        u32::try_from(greater + tied_before + 1).unwrap_or(u32::MAX),
+        p,
+    ))
+}
+
+/// An integer whose order is `f32::total_cmp`'s order.
+fn total_order_key(x: f32) -> i32 {
+    #[allow(
+        clippy::cast_possible_wrap,
+        reason = "reinterpreting the bits is the point"
+    )]
+    let bits = x.to_bits() as i32;
+    // Negative floats order backwards as integers: flip their magnitude bits.
+    bits ^ ((((bits >> 31) as u32) >> 1) as i32)
 }
 
 /// Reduces `values` into `n` contiguous buckets (`n` is clamped to `values.len()`); bucket `i`
@@ -340,6 +353,35 @@ mod tests {
         assert_eq!(attention_summary(&[], 3), (0.0, vec![]));
         assert_eq!(attention_summary(&[1.0], 3), (1.0, vec![]));
         assert_eq!(attention_summary(&[f32::NAN, 1.0], 3).0, 0.0);
+    }
+
+    #[test]
+    fn rank_is_the_position_in_the_full_order() {
+        use rand::rngs::StdRng;
+        use rand::{RngExt, SeedableRng};
+        let mut rng = StdRng::seed_from_u64(11);
+        for _ in 0..300 {
+            let len = rng.random_range(1..120);
+            let values: Vec<f32> = (0..len)
+                .map(|_| match rng.random_range(0..10) {
+                    0 => f32::NAN,
+                    1 => f32::INFINITY,
+                    2 => f32::NEG_INFINITY,
+                    3 => -0.0,
+                    4 => 0.0,
+                    5 => f32::from(rng.random_range(-2i8..3)),
+                    _ => rng.random::<f32>(),
+                })
+                .collect();
+            let order = reference(&values, len, |v| v);
+            for id in 0..len {
+                let expected = order
+                    .iter()
+                    .position(|&(i, _)| i as usize == id)
+                    .map(|pos| (u32::try_from(pos + 1).unwrap(), values[id]));
+                assert_eq!(rank_of(&values, id as u32), expected, "{values:?} id={id}");
+            }
+        }
     }
 
     #[test]

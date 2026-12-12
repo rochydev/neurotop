@@ -33,8 +33,8 @@ pub struct ReduceConfig {
     pub attn_top: usize,
     /// Logit-lens candidates kept per layer.
     pub lens_top: usize,
-    /// Whether to compute the logit lens (one extra `(layers × hidden) · (hidden × vocab)`
-    /// matmul per token).
+    /// Whether to compute the logit lens: one `(layers × hidden) · (hidden × vocab)` matmul per
+    /// token, which also yields the next-token logits (see [`lens_rows`]).
     pub logit_lens: bool,
 }
 
@@ -82,10 +82,61 @@ pub struct Step<'a> {
     pub position: usize,
     /// Timings measured by the caller; `reduce_ms` is overwritten with this reduction's time.
     pub timing: Timing,
+    /// The logit lens of this forward pass, from [`lens_rows`]; `None` records no lens.
+    pub lens: Option<&'a LensRows>,
+}
+
+/// Logit-lens probabilities of one forward pass on the host: one row per layer, each a
+/// distribution over the vocabulary.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LensRows {
+    rows: Vec<Vec<f32>>,
+}
+
+impl LensRows {
+    /// Wraps per-layer probability rows, first layer first.
+    #[must_use]
+    pub fn from_rows(rows: Vec<Vec<f32>>) -> Self {
+        Self { rows }
+    }
+
+    /// The probabilities of layer `l`, if there is such a layer.
+    #[must_use]
+    pub fn layer(&self, l: usize) -> Option<&[f32]> {
+        self.rows.get(l).map(Vec::as_slice)
+    }
+
+    /// Number of layers.
+    #[must_use]
+    pub fn n_layers(&self) -> usize {
+        self.rows.len()
+    }
+}
+
+/// Runs the logit lens over the residual streams `rec` recorded, in one batched matmul: the
+/// final norm and `lm_head` applied to every layer's output at the last position.
+///
+/// The last layer's output is exactly what the model's own head reads, so the last row *is*
+/// the model's next-token prediction: this returns its raw logits (for the sampler) along with
+/// the softmax of every row. Generating with the lens therefore skips the model's separate
+/// head; the lens matmul is memory-bound and costs barely more than that single row.
+pub fn lens_rows(rec: &Recorder, model: &Llama) -> Result<(Vec<f32>, LensRows), EngineError> {
+    let Some(last) = rec.layer_out.len().checked_sub(1) else {
+        return Err(EngineError::Probe(
+            "the logit lens needs the recorded layer outputs".to_owned(),
+        ));
+    };
+    let logits = model.logit_lens(&Tensor::stack(&rec.layer_out, 0)?)?;
+    let next = logits.get(last)?.to_vec1::<f32>()?;
+    let probs = candle_nn::ops::softmax_last_dim(&logits)?.to_vec2::<f32>()?;
+    Ok((next, LensRows { rows: probs }))
 }
 
 /// Builds the frame of one generated token from the activations `rec` recorded during the
 /// forward pass that produced `step.logits`. `text_of` decodes a single token id.
+///
+/// The lens comes from `step.lens` (computed before sampling by [`lens_rows`], since it also
+/// produces the logits); `cfg.logit_lens` is the generator's switch and is not read here.
 pub fn build_frame(
     rec: &Recorder,
     model: &Llama,
@@ -120,8 +171,14 @@ pub fn build_frame(
         .map(candidate)
         .collect();
 
-    let mut lens = if cfg.logit_lens {
-        lens_rows(rec, model)?
+    let mut lens = if let Some(rows) = step.lens {
+        if rows.n_layers() != n_layers {
+            return Err(EngineError::Probe(format!(
+                "the logit lens has {} layers but the model has {n_layers}",
+                rows.n_layers()
+            )));
+        }
+        rows.rows
             .iter()
             .map(|row| {
                 Some(LayerLens {
@@ -186,14 +243,6 @@ pub fn build_frame(
             ..step.timing
         },
     })
-}
-
-/// Logit-lens probabilities of every layer: one batched lens matmul and softmax on the device,
-/// then a single host copy of the `(layers, vocab)` probabilities.
-fn lens_rows(rec: &Recorder, model: &Llama) -> Result<Vec<Vec<f32>>, EngineError> {
-    let resids = Tensor::stack(&rec.layer_out, 0)?;
-    let probs = candle_nn::ops::softmax_last_dim(&model.logit_lens(&resids)?)?;
-    Ok(probs.to_vec2::<f32>()?)
 }
 
 fn to_f32_vec(t: &Tensor) -> Result<Vec<f32>, EngineError> {

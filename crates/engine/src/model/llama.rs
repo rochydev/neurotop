@@ -480,15 +480,32 @@ impl Llama {
         cache: &mut Cache,
         probe: &mut P,
     ) -> Result<Tensor> {
+        self.head(&self.forward_hidden_probed(x, index_pos, cache, probe)?)
+    }
+
+    /// The blocks of `forward_probed` without the head: the residual stream leaving the last
+    /// block at the last position, shape `(1, hidden)`, before the final norm.
+    pub fn forward_hidden_probed<P: Probe>(
+        &self,
+        x: &Tensor,
+        index_pos: usize,
+        cache: &mut Cache,
+        probe: &mut P,
+    ) -> Result<Tensor> {
         let (_b_sz, seq_len) = x.dims2()?;
         let mut x = self.wte.forward(x)?;
         for (block_idx, block) in self.blocks.iter().enumerate() {
             x = block.forward(&x, index_pos, block_idx, cache, probe)?;
         }
-        let x = self.ln_f.forward(&x)?;
-        let x = x.i((.., seq_len - 1, ..))?.contiguous()?;
-        let logits = self.lm_head.forward(&x)?;
-        logits.to_dtype(DType::F32)
+        x.i((.., seq_len - 1, ..))?.contiguous()
+    }
+
+    /// The final norm and `lm_head`: `F32` logits of shape `(1, vocab)` for a residual of
+    /// shape `(1, hidden)`. The norm works per position, so normalising only the last one (as
+    /// here) gives the same values as normalising the whole sequence first (as upstream does).
+    pub fn head(&self, hidden: &Tensor) -> Result<Tensor> {
+        let x = self.ln_f.forward(hidden)?;
+        self.lm_head.forward(&x)?.to_dtype(DType::F32)
     }
 
     /// Number of transformer blocks.
