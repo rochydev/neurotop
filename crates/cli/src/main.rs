@@ -54,7 +54,7 @@ mod tests {
     #[test]
     fn demo_trace_is_valid() {
         let trace = commands::play::demo_trace().unwrap();
-        assert_eq!(trace.frames.len(), 48);
+        assert_eq!(trace.frames.len(), 64);
         assert!(trace.meta.reduction.logit_lens);
     }
 
