@@ -10,6 +10,7 @@ pub mod error;
 pub mod generate;
 pub mod model;
 pub mod probe;
+pub mod reduce;
 pub mod sampling;
 pub mod source;
 pub mod text;
