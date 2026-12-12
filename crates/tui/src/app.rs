@@ -113,7 +113,13 @@ impl App {
     /// `step`, it starts paused in step mode.
     #[must_use]
     pub fn live(session: Session, step: bool) -> Self {
-        let mut app = Self::new(session, ReplayOptions { speed: 1.0 });
+        let mut app = Self::new(
+            session,
+            ReplayOptions {
+                speed: 1.0,
+                color: crate::color::ColorMode::TrueColor,
+            },
+        );
         app.feed = Feed::Live {
             stepping: step,
             finished: false,
@@ -404,7 +410,10 @@ mod tests {
     fn app(frames: usize) -> App {
         App::new(
             Session::new(sample_trace(frames, 3)),
-            ReplayOptions { speed: 1.0 },
+            ReplayOptions {
+                speed: 1.0,
+                color: crate::color::ColorMode::TrueColor,
+            },
         )
     }
 
@@ -531,7 +540,13 @@ mod tests {
     fn ticks_reveal_frames_at_the_recorded_pace() {
         let trace = sample_trace(4, 3);
         let d = frame_delay(&trace.frames[0].timing, 1.0);
-        let mut app = App::new(Session::new(trace), ReplayOptions { speed: 1.0 });
+        let mut app = App::new(
+            Session::new(trace),
+            ReplayOptions {
+                speed: 1.0,
+                color: crate::color::ColorMode::TrueColor,
+            },
+        );
         app.update(Action::Tick(
             d.checked_sub(Duration::from_millis(1)).unwrap(),
         ));
@@ -557,7 +572,13 @@ mod tests {
     fn with_revealed(frames: usize, shown: usize) -> App {
         let mut session = Session::new(sample_trace(frames, 3));
         session.reveal(shown);
-        let mut app = App::new(session, ReplayOptions { speed: 1.0 });
+        let mut app = App::new(
+            session,
+            ReplayOptions {
+                speed: 1.0,
+                color: crate::color::ColorMode::TrueColor,
+            },
+        );
         app.update(Action::TogglePause);
         app.update(Action::Tick(Duration::ZERO));
         app
@@ -659,7 +680,13 @@ mod tests {
             frame.layers[0].heads.truncate(2);
             frame.layers[2].heads.clear();
         }
-        let mut app = App::new(Session::new(trace), ReplayOptions { speed: 1.0 });
+        let mut app = App::new(
+            Session::new(trace),
+            ReplayOptions {
+                speed: 1.0,
+                color: crate::color::ColorMode::TrueColor,
+            },
+        );
         app.update(Action::Tick(LONG));
         while app.layer() > 1 {
             app.update(Action::LayerUp);

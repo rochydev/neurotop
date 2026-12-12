@@ -15,6 +15,7 @@ pub use text::{display_token, fit_width};
 pub mod action;
 pub mod anim;
 pub mod app;
+pub mod color;
 pub mod draw;
 pub mod live;
 pub mod playback;

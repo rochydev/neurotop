@@ -12,6 +12,7 @@ use ratatui::crossterm::event::{self, Event, KeyEvent};
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::{DefaultTerminal, Frame};
 
+use crate::color::{ColorMode, downgrade};
 use crate::live::{LiveCommand, LiveEvent};
 use crate::shell::{LiveApp, LiveOptions, LiveOutcome};
 use crate::{Action, App, ReplayOptions, Session, TuiError, action_for, view, view_live};
@@ -32,10 +33,11 @@ const IDLE: Duration = Duration::from_millis(250);
 /// [`TuiError::NotATerminal`] if stdout is redirected, [`TuiError::Io`] if the terminal fails.
 pub fn run_replay(trace: Trace, options: ReplayOptions) -> Result<(), TuiError> {
     ensure_terminal(std::io::stdout().is_terminal())?;
+    let color = options.color;
     let mut app = App::new(Session::new(trace), options);
     let mut terminal = ratatui::try_init()?;
     let _restore = RestoreOnDrop::new();
-    event_loop(&mut terminal, &mut app)
+    event_loop(&mut terminal, &mut app, color)
 }
 
 /// Runs a live session in the terminal until the user quits: `commands` go to the inference
@@ -53,6 +55,7 @@ pub fn run_live(
     events: Receiver<LiveEvent>,
 ) -> Result<LiveOutcome, TuiError> {
     ensure_terminal(std::io::stdout().is_terminal())?;
+    let color = options.color;
     let mut program = Live {
         app: LiveApp::new(options),
         commands,
@@ -62,7 +65,7 @@ pub fn run_live(
     let mut terminal = ratatui::try_init()?;
     let restore = RestoreOnDrop::new();
     let hook = install_worker_hook();
-    let result = event_loop(&mut terminal, &mut program);
+    let result = event_loop(&mut terminal, &mut program, color);
     drop(hook);
     drop(restore);
     result.map(|()| program.app.into_outcome())
@@ -265,7 +268,11 @@ impl Program for Live {
     }
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, program: &mut impl Program) -> Result<(), TuiError> {
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    program: &mut impl Program,
+    color: ColorMode,
+) -> Result<(), TuiError> {
     let mut last = Instant::now();
     let mut dirty = true;
     loop {
@@ -278,7 +285,10 @@ fn event_loop(terminal: &mut DefaultTerminal, program: &mut impl Program) -> Res
         program.tick(now - last);
         last = now;
         if dirty || moving {
-            terminal.draw(|frame| program.draw(frame))?;
+            terminal.draw(|frame| {
+                program.draw(frame);
+                downgrade(frame.buffer_mut(), color);
+            })?;
             dirty = false;
         }
         let timeout = if program.is_animating() {
@@ -374,6 +384,7 @@ mod tests {
             recording: false,
             model: "m".to_owned(),
             device: "cpu".to_owned(),
+            color: ColorMode::TrueColor,
         };
         assert!(matches!(
             run_live(options, commands, events),

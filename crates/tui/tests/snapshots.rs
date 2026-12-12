@@ -12,7 +12,13 @@ use ratatui::style::Modifier;
 
 /// A replay with every frame visible, `k` tokens after the first selected, animation settled.
 fn settled(trace: Trace, k: usize) -> App {
-    let mut app = App::new(Session::fully_revealed(trace), ReplayOptions { speed: 1.0 });
+    let mut app = App::new(
+        Session::fully_revealed(trace),
+        ReplayOptions {
+            speed: 1.0,
+            color: neurotop_tui::color::ColorMode::TrueColor,
+        },
+    );
     app.update(Action::FirstToken);
     for _ in 0..k {
         app.update(Action::NextToken);
@@ -386,4 +392,23 @@ fn crystallization_is_visible_at_120x30_until_the_layer_moves() {
     }
     let out = render(&app, 120, 30);
     assert!(out.contains(&format!("▸ L{:02}", app.layer())), "{out}");
+}
+
+#[test]
+fn the_whole_dashboard_downgrades_to_256_colours() {
+    use neurotop_tui::color::{ColorMode, downgrade};
+    use ratatui::style::Color;
+    let mut buffer = draw(&settled(demo(), 12), 140, 42);
+    let had_rgb = buffer
+        .content()
+        .iter()
+        .any(|cell| matches!(cell.fg, Color::Rgb(..)) || matches!(cell.bg, Color::Rgb(..)));
+    assert!(had_rgb, "the dashboard draws in truecolor");
+    downgrade(&mut buffer, ColorMode::Ansi256);
+    for cell in buffer.content() {
+        assert!(
+            !matches!(cell.fg, Color::Rgb(..)) && !matches!(cell.bg, Color::Rgb(..)),
+            "{cell:?}"
+        );
+    }
 }

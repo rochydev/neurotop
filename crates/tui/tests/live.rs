@@ -17,6 +17,7 @@ fn options(prompt: Option<&str>, step: bool) -> LiveOptions {
         recording: true,
         model: "HuggingFaceTB/SmolLM2-360M-Instruct".to_owned(),
         device: "cpu".to_owned(),
+        color: neurotop_tui::color::ColorMode::TrueColor,
     }
 }
 

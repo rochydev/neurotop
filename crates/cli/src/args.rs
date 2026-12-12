@@ -18,6 +18,23 @@ pub struct Cli {
     /// Where to write logs [default: a per-user log directory]. Verbosity comes from `RUST_LOG`.
     #[arg(long, global = true, value_name = "PATH")]
     pub log_file: Option<PathBuf>,
+
+    /// Colours: 24-bit, the 256-colour palette, or detected from the terminal.
+    #[arg(long, global = true, value_enum, default_value_t = ColorChoice::Auto)]
+    pub color: ColorChoice,
+}
+
+/// The `--color` choices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ColorChoice {
+    /// Detect from the environment (`COLORTERM`, `TERM`, the terminal program).
+    Auto,
+    /// 24-bit colour.
+    #[value(name = "truecolor")]
+    TrueColor,
+    /// The xterm 256-colour palette.
+    #[value(name = "256")]
+    Ansi256,
 }
 
 /// The `neurotop` subcommands.
@@ -208,6 +225,29 @@ mod tests {
     #[test]
     fn cli_definition_is_valid() {
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn color_mode_is_global_and_defaults_to_auto() {
+        assert_eq!(parse(&["demo"]).unwrap().color, ColorChoice::Auto);
+        assert_eq!(
+            parse(&["--color", "256", "demo"]).unwrap().color,
+            ColorChoice::Ansi256
+        );
+        assert_eq!(
+            parse(&["demo", "--color", "truecolor"]).unwrap().color,
+            ColorChoice::TrueColor
+        );
+    }
+
+    #[test]
+    fn unknown_color_mode_lists_the_choices() {
+        let err = parse(&["--color", "rainbow", "demo"])
+            .unwrap_err()
+            .to_string();
+        for choice in ["auto", "truecolor", "256"] {
+            assert!(err.contains(choice), "{err}");
+        }
     }
 
     #[test]

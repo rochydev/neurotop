@@ -7,6 +7,7 @@ use std::time::Duration;
 use neurotop_trace::Trace;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::color::ColorMode;
 use crate::live::{LiveCommand, LiveEvent, LoadStatus};
 use crate::prompt::{PromptInput, PromptOutcome};
 use crate::{Action, App, Session, action_for};
@@ -27,6 +28,8 @@ pub struct LiveOptions {
     pub model: String,
     /// Device as requested, until the model reports its own.
     pub device: String,
+    /// How colours reach the terminal.
+    pub color: ColorMode,
 }
 
 /// What a live session leaves behind.

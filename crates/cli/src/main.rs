@@ -8,27 +8,40 @@ mod worker;
 use anyhow::Result;
 use clap::Parser;
 
-use crate::args::{Cli, Command};
+use neurotop_tui::color::{ColorMode, detect_color_mode};
+
+use crate::args::{Cli, ColorChoice, Command};
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
     let _log_guard = logging::try_init(cli.log_file.as_deref());
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "neurotop starting");
-    let result = dispatch(cli.command);
+    let color = resolve_color(cli.color);
+    tracing::info!(?color, "colour mode");
+    let result = dispatch(cli.command, color);
     if let Err(err) = &result {
         tracing::error!("{err:#}");
     }
     result
 }
 
+/// The colour mode `--color` asks for, detecting it from the environment for `auto`.
+fn resolve_color(choice: ColorChoice) -> ColorMode {
+    match choice {
+        ColorChoice::Auto => detect_color_mode(|key| std::env::var(key).ok(), cfg!(windows)),
+        ColorChoice::TrueColor => ColorMode::TrueColor,
+        ColorChoice::Ansi256 => ColorMode::Ansi256,
+    }
+}
+
 /// Runs one subcommand to completion.
-fn dispatch(command: Command) -> Result<()> {
+fn dispatch(command: Command, color: ColorMode) -> Result<()> {
     match command {
-        Command::Run(args) => commands::run::execute(args),
+        Command::Run(args) => commands::run::execute(args, color),
         Command::Export(args) => commands::export::execute(&args),
         Command::Bench(args) => commands::bench::execute(&args),
-        Command::Replay(args) => commands::play::replay(&args),
-        Command::Demo => commands::play::demo(),
+        Command::Replay(args) => commands::play::replay(&args, color),
+        Command::Demo => commands::play::demo(color),
     }
 }
 
@@ -40,6 +53,11 @@ mod tests {
         Cli::try_parse_from(std::iter::once("neurotop").chain(args.iter().copied()))
             .unwrap()
             .command
+    }
+
+    /// Runs a subcommand in truecolor, as `dispatch` does once the mode is resolved.
+    fn dispatch(command: Command) -> Result<()> {
+        super::dispatch(command, ColorMode::TrueColor)
     }
 
     #[test]

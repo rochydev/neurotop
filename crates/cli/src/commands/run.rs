@@ -11,13 +11,14 @@ use neurotop_engine::generate::{Engine, GenerateRequest};
 use neurotop_engine::sampling::SamplingParams;
 use neurotop_trace::Trace;
 use neurotop_tui::LiveOptions;
+use neurotop_tui::color::ColorMode;
 
 use crate::args::RunArgs;
 use crate::worker::{self, WorkerSettings};
 
 /// Runs `neurotop run`: the terminal UI, or plain text on stdout with `--plain` or when stdout
 /// is not a terminal (so it can be piped).
-pub fn execute(args: RunArgs) -> Result<()> {
+pub fn execute(args: RunArgs, color: ColorMode) -> Result<()> {
     check_record_path(args.record.as_deref())?;
     if args.plain || !std::io::stdout().is_terminal() {
         let Some(prompt) = args.prompt.clone() else {
@@ -25,7 +26,7 @@ pub fn execute(args: RunArgs) -> Result<()> {
         };
         return plain(&args, prompt);
     }
-    live(args)
+    live(args, color)
 }
 
 /// Fails before loading the model and generating, not after, if the recording cannot be saved.
@@ -48,7 +49,7 @@ fn check_record_path(record: Option<&Path>) -> Result<()> {
 }
 
 /// The terminal UI: the model loads on the inference thread while the prompt is typed.
-fn live(args: RunArgs) -> Result<()> {
+fn live(args: RunArgs, color: ColorMode) -> Result<()> {
     let device = neurotop_engine::DeviceKind::from(args.device);
     let seed = args.seed.unwrap_or_else(seed_from_clock);
     let (commands, events) = worker::spawn(WorkerSettings {
@@ -70,6 +71,7 @@ fn live(args: RunArgs) -> Result<()> {
         recording: args.record.is_some(),
         model: args.model,
         device: device.to_string(),
+        color,
     };
     let outcome = neurotop_tui::run_live(options, commands, events)?;
     // The terminal is restored by now: these lines land on the normal screen.

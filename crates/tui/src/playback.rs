@@ -4,11 +4,15 @@ use std::time::Duration;
 
 use neurotop_trace::Timing;
 
+use crate::color::ColorMode;
+
 /// Options of a replay session.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReplayOptions {
     /// Playback speed multiplier: 1 plays at the pace the trace was recorded at.
     pub speed: f32,
+    /// How colours reach the terminal.
+    pub color: ColorMode,
 }
 
 /// Slowest and fastest playback speeds.
