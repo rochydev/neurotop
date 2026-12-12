@@ -5,7 +5,9 @@
 //! tensor slicing that feeds them: probing costs nothing when it is off.
 //!
 //! Every tensor handed to a probe belongs to the **last sequence position** of batch 0 (the
-//! token being predicted), and is a view of the model's own tensor: no copy, no host transfer.
+//! token being predicted) and is a *view* into the model's full `(seq, …)` activation buffer.
+//! A probe that keeps tensors must copy them (as [`Recorder`] does): holding a view keeps the
+//! whole buffer alive, which for a long prompt means every layer's `seq × kv_len` attention.
 
 use candle_core::{Result, Tensor};
 
@@ -47,6 +49,9 @@ impl Probe for NoProbe {
 }
 
 /// Keeps every probed tensor of one forward pass, indexed by layer.
+///
+/// Tensors are copied into compact, device-side storage of exactly their own size (no host
+/// transfer), so memory stays proportional to the number of layers, not to the prompt length.
 ///
 /// Call [`Recorder::clear`] before each forward pass; recording a layer out of order (e.g. a
 /// second pass without clearing) is an error rather than a silent mix of two tokens.
@@ -91,7 +96,9 @@ fn record(slot: &mut Vec<Tensor>, what: &str, layer: usize, tensor: &Tensor) -> 
             slot.len()
         )));
     }
-    slot.push(tensor.clone());
+    // `force_contiguous` allocates exactly this view's elements; `clone` would share and `copy`
+    // would duplicate the whole underlying buffer.
+    slot.push(tensor.force_contiguous()?);
     Ok(())
 }
 

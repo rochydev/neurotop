@@ -194,3 +194,29 @@ fn prefill_records_the_same_last_position_as_incremental_steps() {
         }
     }
 }
+
+#[test]
+fn recorded_tensors_own_compact_storage() {
+    // A view of the last position would keep the whole `(seq, …)` buffer of every layer alive
+    // until the next `clear`: for long prompts that is gigabytes of attention matrices.
+    let pair = tiny_pair(false);
+    let mut recorder = Recorder::new(LAYERS);
+    pair.ours
+        .forward_probed(&input(&PROMPT), 0, &mut cache(&pair.cfg), &mut recorder)
+        .unwrap();
+    for (name, tensors) in [
+        ("layer_in", &recorder.layer_in),
+        ("mlp", &recorder.mlp),
+        ("attn", &recorder.attn),
+        ("layer_out", &recorder.layer_out),
+    ] {
+        for t in tensors {
+            assert_eq!(
+                t.layout().start_offset(),
+                0,
+                "{name} is a view into a larger buffer"
+            );
+            assert!(t.is_contiguous(), "{name}");
+        }
+    }
+}
