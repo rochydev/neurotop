@@ -18,7 +18,11 @@
 //!   before generation instead;
 //! - `Config::config_7b_v1`/`config_7b_v2` are removed (unused, and tied to flash-attn);
 //! - `Llama::load` propagates per-block load errors instead of calling `unwrap()`;
-//! - imports point at candle-transformers' public `with_tracing` and `utils` modules.
+//! - imports point at candle-transformers' public `with_tracing` and `utils` modules;
+//! - probe hooks (neurotop's reason to vendor): `Llama::forward_probed` threads a
+//!   [`Probe`] through every block, each hook guarded by `if P::ENABLED` so `forward` (which
+//!   uses [`NoProbe`]) compiles to the upstream computation; `Llama::logit_lens` applies the
+//!   final norm and `lm_head` to stacked per-layer residuals.
 
 #![allow(
     missing_docs,
@@ -30,6 +34,14 @@ use candle_core::{DType, Device, IndexOp, Result, Tensor};
 use candle_nn::{Embedding, Module, VarBuilder, embedding};
 use candle_transformers::models::with_tracing::{Linear, RmsNorm, linear_no_bias as linear};
 use std::{collections::HashMap, f32::consts::PI};
+
+use crate::probe::{NoProbe, Probe};
+
+/// Row `seq_len - 1` of batch 0: the activations of the token being predicted.
+fn last_position(x: &Tensor) -> Result<Tensor> {
+    let seq_len = x.dim(1)?;
+    x.i((0, seq_len - 1))
+}
 
 pub const DEFAULT_MAX_SEQ_LEN: usize = 4096;
 
@@ -230,12 +242,13 @@ impl CausalSelfAttention {
         candle_nn::rotary_emb::rope(x, &cos, &sin)
     }
 
-    fn forward(
+    fn forward<P: Probe>(
         &self,
         x: &Tensor,
         index_pos: usize,
         block_idx: usize,
         cache: &mut Cache,
+        probe: &mut P,
     ) -> Result<Tensor> {
         let _enter = self.span.enter();
         let (b_sz, seq_len, hidden_size) = x.dims3()?;
@@ -283,6 +296,10 @@ impl CausalSelfAttention {
             };
 
             let att = candle_nn::ops::softmax_last_dim(&att)?;
+            if P::ENABLED {
+                // (b, heads, seq, kv_len) -> (heads, kv_len) for the last query position.
+                probe.attention(block_idx, &att.i((0, .., seq_len - 1))?)?;
+            }
             // Convert to contiguous as matmul doesn't support strided vs for now.
             att.matmul(&v.contiguous()?)?.to_dtype(in_dtype)?
         };
@@ -338,9 +355,12 @@ struct Mlp {
 }
 
 impl Mlp {
-    fn forward(&self, x: &Tensor) -> Result<Tensor> {
+    fn forward<P: Probe>(&self, x: &Tensor, block_idx: usize, probe: &mut P) -> Result<Tensor> {
         let _enter = self.span.enter();
         let x = (candle_nn::ops::silu(&self.c_fc1.forward(x)?)? * self.c_fc2.forward(x)?)?;
+        if P::ENABLED {
+            probe.mlp_activation(block_idx, &last_position(&x)?)?;
+        }
         self.c_proj.forward(&x)
     }
 
@@ -370,19 +390,29 @@ struct Block {
 }
 
 impl Block {
-    fn forward(
+    fn forward<P: Probe>(
         &self,
         x: &Tensor,
         index_pos: usize,
         block_idx: usize,
         cache: &mut Cache,
+        probe: &mut P,
     ) -> Result<Tensor> {
         let _enter = self.span.enter();
+        if P::ENABLED {
+            probe.layer_input(block_idx, &last_position(x)?)?;
+        }
         let residual = x;
         let x = self.rms_1.forward(x)?;
-        let x = (self.attn.forward(&x, index_pos, block_idx, cache)? + residual)?;
+        let x = (self.attn.forward(&x, index_pos, block_idx, cache, probe)? + residual)?;
         let residual = &x;
-        let x = (self.mlp.forward(&self.rms_2.forward(&x)?)? + residual)?;
+        let x = (self
+            .mlp
+            .forward(&self.rms_2.forward(&x)?, block_idx, probe)?
+            + residual)?;
+        if P::ENABLED {
+            probe.layer_output(block_idx, &last_position(&x)?)?;
+        }
         Ok(x)
     }
 
@@ -429,7 +459,7 @@ impl Llama {
         let (_, seq_len, _) = input_embed.dims3()?;
         let mut x = input_embed.clone();
         for (block_idx, block) in self.blocks.iter().enumerate() {
-            x = block.forward(&x, index_pos, block_idx, cache)?;
+            x = block.forward(&x, index_pos, block_idx, cache, &mut NoProbe)?;
         }
         let x = self.ln_f.forward(&x)?;
         let x = x.i((.., seq_len - 1, ..))?.contiguous()?;
@@ -438,15 +468,34 @@ impl Llama {
     }
 
     pub fn forward(&self, x: &Tensor, index_pos: usize, cache: &mut Cache) -> Result<Tensor> {
+        self.forward_probed(x, index_pos, cache, &mut NoProbe)
+    }
+
+    /// `forward`, reporting every block's activations for the last position to `probe`.
+    pub fn forward_probed<P: Probe>(
+        &self,
+        x: &Tensor,
+        index_pos: usize,
+        cache: &mut Cache,
+        probe: &mut P,
+    ) -> Result<Tensor> {
         let (_b_sz, seq_len) = x.dims2()?;
         let mut x = self.wte.forward(x)?;
         for (block_idx, block) in self.blocks.iter().enumerate() {
-            x = block.forward(&x, index_pos, block_idx, cache)?;
+            x = block.forward(&x, index_pos, block_idx, cache, probe)?;
         }
         let x = self.ln_f.forward(&x)?;
         let x = x.i((.., seq_len - 1, ..))?.contiguous()?;
         let logits = self.lm_head.forward(&x)?;
         logits.to_dtype(DType::F32)
+    }
+
+    /// Logit lens: what each layer would predict if the model stopped there. Applies the final
+    /// norm and `lm_head` to residuals of shape `(n_layers, hidden)` in one batched matmul and
+    /// returns `F32` logits of shape `(n_layers, vocab)`.
+    pub fn logit_lens(&self, resids: &Tensor) -> Result<Tensor> {
+        let x = self.ln_f.forward(resids)?;
+        self.lm_head.forward(&x)?.to_dtype(DType::F32)
     }
 
     pub fn load(vb: VarBuilder, cfg: &Config) -> Result<Self> {
