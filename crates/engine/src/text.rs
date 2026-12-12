@@ -21,6 +21,13 @@ impl TextTokenizer {
             .map_err(tokenizer_error)
     }
 
+    /// Parses a `tokenizer.json` document held in memory.
+    pub fn from_json(json: &str) -> Result<Self, EngineError> {
+        json.parse::<tokenizers::Tokenizer>()
+            .map(Self)
+            .map_err(tokenizer_error)
+    }
+
     /// Encodes `text`. With `add_special_tokens`, the tokenizer's own post-processor runs
     /// (e.g. it prepends BOS for Llama tokenizers); chat templates already contain those.
     pub fn encode(&self, text: &str, add_special_tokens: bool) -> Result<Vec<u32>, EngineError> {

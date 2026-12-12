@@ -1,13 +1,18 @@
 //! The token-by-token generation loop.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::ops::ControlFlow;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use candle_core::{DType, Device, Tensor};
+use neurotop_trace::{
+    FORMAT_VERSION, ModelInfo, Sampling, Timing, TokenFrame, TokenText, TraceMeta,
+};
 
+use crate::frame::{ReduceConfig, Step, build_frame};
 use crate::model::llama::{Cache, Config, Llama, LlamaEosToks};
+use crate::probe::Recorder;
 use crate::sampling::{Sampler, SamplingParams};
 use crate::text::{ChatTemplate, TextStream, TextTokenizer};
 use crate::{DeviceKind, EngineError, model, resolve, select_device};
@@ -23,10 +28,13 @@ pub struct GenerateRequest {
     pub sampling: SamplingParams,
     /// Maximum number of new tokens.
     pub max_tokens: u32,
+    /// Probe the model and reduce every step into a [`TokenFrame`]; `None` runs the plain,
+    /// zero-overhead forward pass.
+    pub probes: Option<ReduceConfig>,
 }
 
 /// One generated token, handed to the caller as soon as it is sampled.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct GeneratedToken {
     /// Token id.
     pub id: u32,
@@ -34,6 +42,8 @@ pub struct GeneratedToken {
     pub text: String,
     /// Position of this token in the full sequence (prompt tokens come first).
     pub position: usize,
+    /// What the model did to produce this token, when probes are on.
+    pub frame: Option<TokenFrame>,
 }
 
 /// Why generation stopped.
@@ -66,8 +76,21 @@ pub struct GenerationSummary {
     pub tokens: usize,
     /// Wall time from the first forward pass to the end.
     pub elapsed: Duration,
+    /// Wall time of the first step, which processes the whole prompt.
+    pub prefill: Duration,
     /// Why generation stopped.
     pub stop: StopReason,
+}
+
+impl GenerationSummary {
+    /// Decoding speed after the prompt was processed, in tokens per second. `None` with fewer
+    /// than two tokens, since the first token is produced by the prompt pass.
+    #[must_use]
+    pub fn decode_tokens_per_sec(&self) -> Option<f64> {
+        let decoded = self.tokens.checked_sub(1).filter(|n| *n > 0)?;
+        let seconds = self.elapsed.saturating_sub(self.prefill).as_secs_f64();
+        (seconds > 0.0).then(|| decoded as f64 / seconds)
+    }
 }
 
 /// Fails if the prompt is empty or prompt plus `max_tokens` would not fit in `max_positions`.
@@ -87,6 +110,34 @@ pub fn check_context(
         });
     }
     Ok(())
+}
+
+/// Generation speed over the most recent decoding steps.
+#[derive(Debug, Clone)]
+struct RateMeter {
+    window: VecDeque<Duration>,
+    capacity: usize,
+}
+
+impl RateMeter {
+    fn new(capacity: usize) -> Self {
+        Self {
+            window: VecDeque::with_capacity(capacity),
+            capacity,
+        }
+    }
+
+    fn push(&mut self, step: Duration) {
+        if self.window.len() == self.capacity {
+            self.window.pop_front();
+        }
+        self.window.push_back(step);
+    }
+
+    fn tokens_per_sec(&self) -> Option<f32> {
+        let total: Duration = self.window.iter().sum();
+        (!total.is_zero()).then(|| self.window.len() as f32 / total.as_secs_f32())
+    }
 }
 
 /// A loaded model ready to generate.
@@ -109,22 +160,84 @@ impl Engine {
         let files = resolve(model)?;
         let (llama, config) = model::load_llama(&files, &device, dtype)?;
         let tokenizer = TextTokenizer::from_file(&files.tokenizer)?;
+        let engine = Self::from_parts(files.id, llama, config, tokenizer, device, dtype);
+        tracing::info!(model = %engine.model_id, ?dtype, template = ?engine.template, "model loaded");
+        Ok(engine)
+    }
+
+    /// Builds an engine from an already loaded model and tokenizer (e.g. a tiny test model).
+    /// The chat template is detected from the tokenizer.
+    pub fn from_parts(
+        model_id: impl Into<String>,
+        model: Llama,
+        config: Config,
+        tokenizer: TextTokenizer,
+        device: Device,
+        dtype: DType,
+    ) -> Self {
         let template = ChatTemplate::detect(&tokenizer);
-        tracing::info!(model = %files.id, ?dtype, ?template, "model loaded");
-        Ok(Self {
-            model: llama,
+        Self {
+            model,
             config,
             tokenizer,
             template,
             device,
             dtype,
-            model_id: files.id,
-        })
+            model_id: model_id.into(),
+        }
     }
 
     /// The model id (Hub id or directory name).
     pub fn model_id(&self) -> &str {
         &self.model_id
+    }
+
+    /// The tokens the model will see for `req`: the prompt with its chat template applied.
+    pub fn prompt_tokens(&self, req: &GenerateRequest) -> Result<Vec<TokenText>, EngineError> {
+        let (_, ids) = self.encode_prompt(req)?;
+        Ok(ids
+            .into_iter()
+            .map(|id| TokenText {
+                id,
+                text: self.tokenizer.token_text(id),
+            })
+            .collect())
+    }
+
+    /// Metadata of a trace recorded with `req`.
+    pub fn trace_meta(&self, req: &GenerateRequest, prompt_tokens: Vec<TokenText>) -> TraceMeta {
+        let narrow16 = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+        let narrow32 = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let cfg = &self.config;
+        TraceMeta {
+            format_version: FORMAT_VERSION,
+            neurotop_version: env!("CARGO_PKG_VERSION").to_owned(),
+            created_unix_ms: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| {
+                    u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+                }),
+            model: ModelInfo {
+                id: self.model_id.clone(),
+                n_layers: narrow16(cfg.num_hidden_layers),
+                n_heads: narrow16(cfg.num_attention_heads),
+                n_kv_heads: narrow16(cfg.num_key_value_heads),
+                hidden_size: narrow32(cfg.hidden_size),
+                intermediate_size: narrow32(cfg.intermediate_size),
+                vocab_size: narrow32(cfg.vocab_size),
+                device: device_name(&self.device).to_owned(),
+                dtype: format!("{:?}", self.dtype),
+            },
+            prompt: req.prompt.clone(),
+            prompt_tokens,
+            sampling: Sampling {
+                temperature: req.sampling.temperature,
+                top_p: req.sampling.top_p,
+                seed: req.sampling.seed,
+                max_tokens: req.max_tokens,
+            },
+            reduction: req.probes.unwrap_or_default().info(),
+        }
     }
 
     /// Generates up to `req.max_tokens` tokens, calling `on_token` for each one. Returning
@@ -134,15 +247,7 @@ impl Engine {
         req: &GenerateRequest,
         mut on_token: impl FnMut(GeneratedToken) -> ControlFlow<()>,
     ) -> Result<GenerationSummary, EngineError> {
-        let template = if req.raw {
-            ChatTemplate::Raw
-        } else {
-            self.template
-        };
-        let prompt = template.apply(&req.prompt);
-        let prompt_ids = self
-            .tokenizer
-            .encode(&prompt, template == ChatTemplate::Raw)?;
+        let (template, prompt_ids) = self.encode_prompt(req)?;
         check_context(
             prompt_ids.len(),
             req.max_tokens,
@@ -151,26 +256,37 @@ impl Engine {
         let stop_ids = stop_ids(self.config.eos_token_id.as_ref(), template, |token| {
             self.tokenizer.token_id(token)
         });
-        tracing::debug!(prompt_tokens = prompt_ids.len(), ?req.sampling, "generation started");
+        tracing::debug!(prompt_tokens = prompt_ids.len(), ?req.sampling, probes = req.probes.is_some(), "generation started");
 
         let mut cache = Cache::new(true, self.dtype, &self.config, &self.device)?;
         let mut sampler = Sampler::new(req.sampling);
         // `check_context` guarantees a non-empty prompt.
         let mut stream =
             TextStream::with_context(&self.tokenizer, &prompt_ids[prompt_ids.len() - 1..])?;
+        let mut recorder = Recorder::new(self.model.n_layers());
+        let mut rate = RateMeter::new(16);
+        let text_of = |id: u32| self.tokenizer.token_text(id);
         let start = Instant::now();
+        let mut prefill = Duration::ZERO;
         let mut input = prompt_ids.clone();
         let mut index_pos = 0;
         let mut generated = 0;
         let mut stop = StopReason::MaxTokens;
 
-        for _ in 0..req.max_tokens {
+        for step in 0..req.max_tokens {
+            let step_start = Instant::now();
             let x = Tensor::new(input.as_slice(), &self.device)?.unsqueeze(0)?;
-            let logits = self
-                .model
-                .forward(&x, index_pos, &mut cache)?
-                .squeeze(0)?
-                .to_vec1::<f32>()?;
+            let logits = if req.probes.is_some() {
+                recorder.clear();
+                self.model
+                    .forward_probed(&x, index_pos, &mut cache, &mut recorder)?
+            } else {
+                self.model.forward(&x, index_pos, &mut cache)?
+            };
+            // Copying the logits to the host also waits for the device, so this is the
+            // forward pass's real duration on GPUs too.
+            let logits = logits.squeeze(0)?.to_vec1::<f32>()?;
+            let forward_ms = step_start.elapsed().as_secs_f32() * 1000.0;
             index_pos += input.len();
             let id = sampler.sample(&logits);
             if stop_ids.contains(&id) {
@@ -178,14 +294,43 @@ impl Engine {
                 break;
             }
             let text = stream.push(&self.tokenizer, id)?;
+            let mut frame = req
+                .probes
+                .as_ref()
+                .map(|cfg| {
+                    let inputs = Step {
+                        logits: &logits,
+                        chosen: id,
+                        chosen_text: text.clone(),
+                        position: index_pos,
+                        timing: Timing {
+                            forward_ms,
+                            reduce_ms: 0.0,
+                            tokens_per_sec: 0.0,
+                        },
+                    };
+                    build_frame(&recorder, &self.model, inputs, &text_of, cfg)
+                })
+                .transpose()?;
+            let step_time = step_start.elapsed();
+            if step == 0 {
+                prefill = step_time;
+            } else {
+                rate.push(step_time);
+            }
+            if let Some(frame) = &mut frame {
+                frame.timing.tokens_per_sec = rate
+                    .tokens_per_sec()
+                    .unwrap_or_else(|| 1.0 / step_time.as_secs_f32().max(f32::EPSILON));
+            }
             generated += 1;
-            if on_token(GeneratedToken {
+            let token = GeneratedToken {
                 id,
                 text,
                 position: index_pos,
-            })
-            .is_break()
-            {
+                frame,
+            };
+            if on_token(token).is_break() {
                 stop = StopReason::Cancelled;
                 break;
             }
@@ -196,8 +341,34 @@ impl Engine {
             prompt_tokens: prompt_ids.len(),
             tokens: generated,
             elapsed: start.elapsed(),
+            prefill,
             stop,
         })
+    }
+
+    /// Applies the chat template (unless `req.raw`) and tokenizes the prompt.
+    fn encode_prompt(
+        &self,
+        req: &GenerateRequest,
+    ) -> Result<(ChatTemplate, Vec<u32>), EngineError> {
+        let template = if req.raw {
+            ChatTemplate::Raw
+        } else {
+            self.template
+        };
+        let ids = self
+            .tokenizer
+            .encode(&template.apply(&req.prompt), template == ChatTemplate::Raw)?;
+        Ok((template, ids))
+    }
+}
+
+/// Short device name as shown to users and stored in traces.
+fn device_name(device: &Device) -> &'static str {
+    match device {
+        Device::Cpu => "cpu",
+        Device::Cuda(_) => "cuda",
+        Device::Metal(_) => "metal",
     }
 }
 
@@ -228,6 +399,40 @@ fn stop_ids(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_meter_averages_the_window() {
+        let mut meter = RateMeter::new(4);
+        assert_eq!(meter.tokens_per_sec(), None);
+        for _ in 0..4 {
+            meter.push(Duration::from_millis(100));
+        }
+        assert!((meter.tokens_per_sec().unwrap() - 10.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn rate_meter_forgets_old_steps() {
+        let mut meter = RateMeter::new(2);
+        meter.push(Duration::from_secs(10));
+        meter.push(Duration::from_millis(50));
+        meter.push(Duration::from_millis(50));
+        assert!((meter.tokens_per_sec().unwrap() - 20.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn decode_rate_excludes_the_prompt_pass() {
+        let summary = |tokens, elapsed_ms, prefill_ms| GenerationSummary {
+            prompt_tokens: 3,
+            tokens,
+            elapsed: Duration::from_millis(elapsed_ms),
+            prefill: Duration::from_millis(prefill_ms),
+            stop: StopReason::MaxTokens,
+        };
+        // 1 s of prompt, then 10 tokens in 1 s.
+        assert!((summary(11, 2000, 1000).decode_tokens_per_sec().unwrap() - 10.0).abs() < 1e-9);
+        assert_eq!(summary(1, 500, 500).decode_tokens_per_sec(), None);
+        assert_eq!(summary(0, 0, 0).decode_tokens_per_sec(), None);
+    }
 
     fn vocab(token: &str) -> Option<u32> {
         match token {

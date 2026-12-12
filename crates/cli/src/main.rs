@@ -24,7 +24,7 @@ fn main() -> Result<()> {
 fn dispatch(command: Command) -> Result<()> {
     let (name, milestone) = match command {
         Command::Run(args) => return commands::run::execute(args),
-        Command::Export(_) => ("export", "M2"),
+        Command::Export(args) => return commands::export::execute(&args),
         Command::Bench(_) => ("bench", "M2"),
         Command::Replay(_) => ("replay", "M3"),
         Command::Demo => ("demo", "M3"),
@@ -45,10 +45,6 @@ mod tests {
     #[test]
     fn unimplemented_commands_name_their_milestone() {
         for (args, expected) in [
-            (
-                &["export", "a.ntrace", "--json", "a.json"][..],
-                "milestone M2",
-            ),
             (&["bench"][..], "milestone M2"),
             (&["replay", "a.ntrace"][..], "milestone M3"),
             (&["demo"][..], "milestone M3"),
@@ -66,7 +62,7 @@ mod tests {
     }
 
     #[test]
-    fn run_rejects_record_before_loading_any_model() {
+    fn run_rejects_a_record_path_in_a_missing_directory_before_loading() {
         let err = dispatch(command(&[
             "run",
             "--model",
@@ -74,10 +70,17 @@ mod tests {
             "--prompt",
             "hi",
             "--record",
-            "a.ntrace",
+            "no/such/dir/a.ntrace",
         ]))
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("--record") && err.contains("M2"), "{err}");
+        .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(message.contains("no/such/dir"), "{message}");
+    }
+
+    #[test]
+    fn export_dispatches_to_the_export_command() {
+        let err =
+            dispatch(command(&["export", "missing.ntrace", "--json", "out.json"])).unwrap_err();
+        assert!(format!("{err:#}").contains("missing.ntrace"), "{err:#}");
     }
 }

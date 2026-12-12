@@ -123,3 +123,29 @@ pub fn argmax(logits: &Tensor) -> u32 {
         .to_scalar::<u32>()
         .unwrap()
 }
+
+/// A word-level tokenizer over the tiny vocabulary: token `i` is the word `t{i}`.
+pub fn tiny_tokenizer() -> neurotop_engine::text::TextTokenizer {
+    let vocab: Vec<String> = (0..VOCAB).map(|i| format!("\"t{i}\": {i}")).collect();
+    let json = format!(
+        r#"{{"version":"1.0","truncation":null,"padding":null,"added_tokens":[],
+            "normalizer":null,"pre_tokenizer":{{"type":"WhitespaceSplit"}},
+            "post_processor":null,"decoder":null,
+            "model":{{"type":"WordLevel","vocab":{{{}}},"unk_token":"t0"}}}}"#,
+        vocab.join(",")
+    );
+    neurotop_engine::text::TextTokenizer::from_json(&json).unwrap()
+}
+
+/// An engine around the tiny random model and tokenizer: generation runs offline.
+pub fn tiny_engine() -> neurotop_engine::generate::Engine {
+    let pair = tiny_pair(false);
+    neurotop_engine::generate::Engine::from_parts(
+        "tiny/random-llama",
+        pair.ours,
+        pair.cfg,
+        tiny_tokenizer(),
+        Device::Cpu,
+        DType::F32,
+    )
+}

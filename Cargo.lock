@@ -2085,6 +2085,8 @@ dependencies = [
  "clap",
  "dirs 7.0.0",
  "neurotop-engine",
+ "neurotop-trace",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-appender",
