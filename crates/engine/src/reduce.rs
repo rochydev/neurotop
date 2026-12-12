@@ -133,13 +133,9 @@ pub fn rank_of(probs: &[f32], id: u32) -> Option<(u32, f32)> {
 
 /// An integer whose order is `f32::total_cmp`'s order.
 fn total_order_key(x: f32) -> i32 {
-    #[allow(
-        clippy::cast_possible_wrap,
-        reason = "reinterpreting the bits is the point"
-    )]
-    let bits = x.to_bits() as i32;
+    let bits = x.to_bits().cast_signed();
     // Negative floats order backwards as integers: flip their magnitude bits.
-    bits ^ ((((bits >> 31) as u32) >> 1) as i32)
+    bits ^ ((bits >> 31).cast_unsigned() >> 1).cast_signed()
 }
 
 /// Reduces `values` into `n` contiguous buckets (`n` is clamped to `values.len()`); bucket `i`
