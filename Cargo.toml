@@ -32,6 +32,8 @@ postcard = { version = "1.2.0", default-features = false, features = ["use-std"]
 rand = "0.10.5"
 tokenizers = { version = "0.23.2", default-features = false, features = ["onig"] }
 tempfile = "3.27.0"
+# crossterm is used only through `ratatui::crossterm`, so the two versions can never drift apart.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 unicode-width = "0.2.3"
 insta = "1.49.0"
 
