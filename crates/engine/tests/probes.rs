@@ -187,8 +187,10 @@ fn prefill_records_the_same_last_position_as_incremental_steps() {
         ("layer_out", &prefill.layer_out, &step.layer_out),
     ] {
         for layer in 0..LAYERS {
+            // Prefill and single-token steps use differently shaped matmuls, so float rounding
+            // differs by ~1e-5 (random weights vary per run); recording a wrong row differs by ~1.
             let diff = common::max_abs_diff(&a[layer], &b[layer]);
-            assert!(diff < 1e-5, "{name}[{layer}] differs by {diff}");
+            assert!(diff < 1e-4, "{name}[{layer}] differs by {diff}");
         }
     }
 }
