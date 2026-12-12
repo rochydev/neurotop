@@ -5,3 +5,4 @@
 !crates/cli/assets/demo.ntrace
 !crates/*/tests/fixtures/*.ntrace
 *.ntrace.tmp
+/dist
