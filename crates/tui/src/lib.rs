@@ -14,7 +14,9 @@ pub mod action;
 pub mod anim;
 pub mod app;
 pub mod draw;
+pub mod live;
 pub mod playback;
+pub mod prompt;
 pub mod theme;
 
 pub use action::{Action, action_for};

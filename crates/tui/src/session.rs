@@ -45,6 +45,28 @@ impl Session {
         }
     }
 
+    /// An empty session for a live generation: frames arrive with [`Session::push`].
+    #[must_use]
+    pub fn live(meta: TraceMeta) -> Self {
+        Self::new(Trace {
+            meta,
+            frames: Vec::new(),
+        })
+    }
+
+    /// Appends a newly generated frame (capped like every other) and shows it at once.
+    pub fn push(&mut self, mut frame: TokenFrame) {
+        cap_shapes(&mut frame);
+        self.trace.frames.push(frame);
+        self.reveal(self.total());
+    }
+
+    /// The trace played or recorded so far.
+    #[must_use]
+    pub fn into_trace(self) -> Trace {
+        self.trace
+    }
+
     /// A session where every frame is visible.
     #[must_use]
     pub fn fully_revealed(trace: Trace) -> Self {
@@ -235,6 +257,28 @@ mod tests {
         let mut empty = sample_trace(0, 3);
         empty.meta.model.n_layers = u16::MAX;
         assert_eq!(Session::new(empty).n_layers(), MAX_LAYERS);
+    }
+
+    #[test]
+    fn pushed_frames_are_capped_and_revealed() {
+        let trace = sample_trace(1, 3);
+        let mut s = Session::live(trace.meta.clone());
+        assert_eq!((s.total(), s.revealed()), (0, 0));
+        let mut frame = trace.frames[0].clone();
+        frame.layers = vec![frame.layers[0].clone(); MAX_LAYERS + 300];
+        s.push(frame);
+        assert_eq!((s.total(), s.revealed(), s.n_layers()), (1, 1, MAX_LAYERS));
+        assert!(s.frame(0).is_some());
+    }
+
+    #[test]
+    fn into_trace_keeps_meta_and_frames() {
+        let trace = sample_trace(2, 3);
+        let mut s = Session::live(trace.meta.clone());
+        for frame in trace.frames.clone() {
+            s.push(frame);
+        }
+        assert_eq!(s.into_trace(), trace);
     }
 
     #[test]

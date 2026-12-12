@@ -11,6 +11,8 @@ pub enum Action {
     Tick(Duration),
     /// Pause or resume playback.
     TogglePause,
+    /// One more token: generate one (live) or reveal one (replay), then stay paused.
+    Step,
     /// Select the previous token.
     PrevToken,
     /// Select the next token (past the newest one: follow new tokens again).
@@ -51,6 +53,7 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
     }
     Some(match key.code {
         KeyCode::Char(' ') => Action::TogglePause,
+        KeyCode::Char('n') => Action::Step,
         KeyCode::Left | KeyCode::Char('h') => Action::PrevToken,
         KeyCode::Right | KeyCode::Char('l') => Action::NextToken,
         KeyCode::Home | KeyCode::Char('g') => Action::FirstToken,
@@ -75,6 +78,12 @@ mod tests {
 
     fn press(code: KeyCode) -> KeyEvent {
         KeyEvent::new_with_kind(code, KeyModifiers::NONE, KeyEventKind::Press)
+    }
+
+    #[test]
+    fn n_steps() {
+        let n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE);
+        assert_eq!(action_for(n), Some(Action::Step));
     }
 
     #[test]

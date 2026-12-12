@@ -1,0 +1,208 @@
+//! The prompt box: a single-line text editor driven by key events.
+
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use unicode_width::UnicodeWidthStr;
+
+/// Longest prompt accepted, in characters.
+pub const MAX_PROMPT_CHARS: usize = 4000;
+
+/// The text being typed and the cursor (a byte offset on a char boundary).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PromptInput {
+    text: String,
+    cursor: usize,
+}
+
+/// What a key press did to the prompt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptOutcome {
+    /// Still editing.
+    Editing,
+    /// Enter on a non-empty prompt: the trimmed text.
+    Submit(String),
+    /// Esc or Ctrl+C.
+    Cancel,
+}
+
+impl PromptInput {
+    /// An empty prompt.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The text typed so far.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Display columns before the cursor.
+    #[must_use]
+    pub fn cursor_width(&self) -> usize {
+        self.text[..self.cursor].width()
+    }
+
+    /// Applies one key press. Releases are ignored. Ctrl+C and Esc cancel; other Ctrl chords do
+    /// nothing, except Ctrl+Alt (`AltGr` on Windows), which types its character.
+    pub fn handle_key(&mut self, key: KeyEvent) -> PromptOutcome {
+        if key.kind == KeyEventKind::Release {
+            return PromptOutcome::Editing;
+        }
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let altgr = ctrl && key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc => return PromptOutcome::Cancel,
+            KeyCode::Char('c') if ctrl && !altgr => return PromptOutcome::Cancel,
+            KeyCode::Enter => {
+                let prompt = self.text.trim();
+                if !prompt.is_empty() {
+                    return PromptOutcome::Submit(prompt.to_owned());
+                }
+            }
+            KeyCode::Char(c) if !ctrl || altgr => self.insert(c),
+            KeyCode::Backspace => {
+                if let Some(c) = self.text[..self.cursor].chars().next_back() {
+                    self.cursor -= c.len_utf8();
+                    self.text.remove(self.cursor);
+                }
+            }
+            KeyCode::Delete => {
+                if self.cursor < self.text.len() {
+                    self.text.remove(self.cursor);
+                }
+            }
+            KeyCode::Left => {
+                if let Some(c) = self.text[..self.cursor].chars().next_back() {
+                    self.cursor -= c.len_utf8();
+                }
+            }
+            KeyCode::Right => {
+                if let Some(c) = self.text[self.cursor..].chars().next() {
+                    self.cursor += c.len_utf8();
+                }
+            }
+            KeyCode::Home => self.cursor = 0,
+            KeyCode::End => self.cursor = self.text.len(),
+            _ => {}
+        }
+        PromptOutcome::Editing
+    }
+
+    /// Inserts pasted text at the cursor: line breaks and tabs become spaces, other control
+    /// characters are dropped.
+    pub fn paste(&mut self, text: &str) {
+        for c in text.replace("\r\n", "\n").chars() {
+            self.insert(if matches!(c, '\r' | '\n' | '\t') {
+                ' '
+            } else {
+                c
+            });
+        }
+    }
+
+    /// Inserts `c` at the cursor unless it is a control character or the prompt is full.
+    fn insert(&mut self, c: char) {
+        if c.is_control() || self.text.chars().count() >= MAX_PROMPT_CHARS {
+            return;
+        }
+        self.text.insert(self.cursor, c);
+        self.cursor += c.len_utf8();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+    use super::*;
+
+    fn press(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn type_text(input: &mut PromptInput, text: &str) {
+        for c in text.chars() {
+            assert_eq!(
+                input.handle_key(press(KeyCode::Char(c))),
+                PromptOutcome::Editing
+            );
+        }
+    }
+
+    #[test]
+    fn typing_and_editing_respect_multibyte_characters() {
+        let mut input = PromptInput::new();
+        type_text(&mut input, "héllo 東京");
+        input.handle_key(press(KeyCode::Left));
+        input.handle_key(press(KeyCode::Left));
+        input.handle_key(press(KeyCode::Backspace));
+        assert_eq!(input.text(), "héllo東京");
+        assert_eq!(input.cursor_width(), 5);
+        input.handle_key(press(KeyCode::End));
+        assert_eq!(input.cursor_width(), 9);
+        input.handle_key(press(KeyCode::Backspace));
+        assert_eq!(input.text(), "héllo東");
+        input.handle_key(press(KeyCode::Home));
+        input.handle_key(press(KeyCode::Delete));
+        input.handle_key(press(KeyCode::Right));
+        assert_eq!((input.text(), input.cursor_width()), ("éllo東", 1));
+    }
+
+    #[test]
+    fn enter_submits_trimmed_text_and_ignores_empty() {
+        let mut input = PromptInput::new();
+        type_text(&mut input, "  ");
+        assert_eq!(
+            input.handle_key(press(KeyCode::Enter)),
+            PromptOutcome::Editing
+        );
+        type_text(&mut input, "hi ");
+        assert_eq!(
+            input.handle_key(press(KeyCode::Enter)),
+            PromptOutcome::Submit("hi".to_owned())
+        );
+    }
+
+    #[test]
+    fn paste_flattens_newlines_and_drops_control_characters() {
+        let mut input = PromptInput::new();
+        input.paste("a\r\nb\tc\x1b[31m\u{7}d");
+        assert_eq!(input.text(), "a b c[31md");
+        assert_eq!(input.cursor_width(), 10);
+    }
+
+    #[test]
+    fn input_is_capped_and_releases_are_ignored() {
+        let mut input = PromptInput::new();
+        input.paste(&"x".repeat(MAX_PROMPT_CHARS + 1000));
+        assert_eq!(input.text().chars().count(), MAX_PROMPT_CHARS);
+        input.handle_key(press(KeyCode::Char('y')));
+        assert_eq!(input.text().chars().count(), MAX_PROMPT_CHARS);
+
+        let mut input = PromptInput::new();
+        let release = KeyEvent::new_with_kind(
+            KeyCode::Char('x'),
+            KeyModifiers::NONE,
+            KeyEventKind::Release,
+        );
+        input.handle_key(release);
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn escape_and_ctrl_c_cancel_and_ctrl_keys_do_not_type() {
+        let mut input = PromptInput::new();
+        assert_eq!(input.handle_key(press(KeyCode::Esc)), PromptOutcome::Cancel);
+        let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(input.handle_key(ctrl_c), PromptOutcome::Cancel);
+        let ctrl_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL);
+        assert_eq!(input.handle_key(ctrl_a), PromptOutcome::Editing);
+        assert_eq!(input.text(), "");
+        // Shifted and AltGr characters still type.
+        input.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        let altgr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        input.handle_key(KeyEvent::new(KeyCode::Char('@'), altgr));
+        assert_eq!(input.text(), "Q@");
+    }
+}

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use crate::Action;
 use crate::anim::Smoothed;
+use crate::live::LiveCommand;
 use crate::playback::{ReplayOptions, SPEED_RANGE, frame_delay};
 use crate::session::Session;
 use crate::theme::Colormap;
@@ -16,6 +17,42 @@ use crate::theme::Colormap;
 pub enum Overlay {
     /// The selected layer's strongest neurons.
     LayerDetail,
+}
+
+/// Where frames come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Feed {
+    /// A recorded trace revealed at its recorded pace.
+    Replay,
+    /// A model generating now; frames are pushed as they arrive.
+    Live {
+        /// The last pause came from `n` (step mode).
+        stepping: bool,
+        /// Generation has ended; nothing more will arrive.
+        finished: bool,
+    },
+}
+
+/// What the status bar shows as the playback mode.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Replaying at `speed`×.
+    Replay {
+        /// Playback speed multiplier.
+        speed: f32,
+    },
+    /// Replay paused.
+    ReplayPaused,
+    /// Every recorded frame is visible.
+    ReplayEnded,
+    /// Generating continuously.
+    Live,
+    /// Generation paused with `space`.
+    Paused,
+    /// Generation paused, one token per `n`.
+    Step,
+    /// Generation has ended.
+    Done,
 }
 
 /// The whole state of the interface.
@@ -39,6 +76,9 @@ pub struct App {
     quit: bool,
     /// Whether the user has picked a layer; until then the lens keeps the crystallization in view.
     layer_moved: bool,
+    feed: Feed,
+    /// Commands for the inference thread, drained by [`App::take_commands`].
+    outbox: Vec<LiveCommand>,
 }
 
 impl App {
@@ -59,9 +99,56 @@ impl App {
             heat: Smoothed::new(),
             quit: false,
             layer_moved: false,
+            feed: Feed::Replay,
+            outbox: Vec::new(),
         };
         app.sync_selection();
         app
+    }
+
+    /// A dashboard for a live generation: frames arrive with [`App::push_frame`]. With
+    /// `step`, it starts paused in step mode.
+    #[must_use]
+    pub fn live(session: Session, step: bool) -> Self {
+        let mut app = Self::new(session, ReplayOptions { speed: 1.0 });
+        app.feed = Feed::Live {
+            stepping: step,
+            finished: false,
+        };
+        app.paused = step;
+        app
+    }
+
+    /// Adds a frame that just arrived from the model.
+    pub fn push_frame(&mut self, frame: neurotop_trace::TokenFrame) {
+        self.session.push(frame);
+        self.sync_selection();
+    }
+
+    /// Marks a live generation as ended: pause and step no longer send anything.
+    pub fn finish(&mut self) {
+        if let Feed::Live { finished, .. } = &mut self.feed {
+            *finished = true;
+        }
+    }
+
+    /// Commands queued for the inference thread since the last call.
+    pub fn take_commands(&mut self) -> Vec<LiveCommand> {
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// The playback mode, for the status bar.
+    #[must_use]
+    pub fn mode(&self) -> Mode {
+        match self.feed {
+            Feed::Replay if self.has_ended() => Mode::ReplayEnded,
+            Feed::Replay if self.paused => Mode::ReplayPaused,
+            Feed::Replay => Mode::Replay { speed: self.speed },
+            Feed::Live { finished: true, .. } => Mode::Done,
+            Feed::Live { stepping: true, .. } if self.paused => Mode::Step,
+            Feed::Live { .. } if self.paused => Mode::Paused,
+            Feed::Live { .. } => Mode::Live,
+        }
     }
 
     /// Applies one action.
@@ -69,7 +156,32 @@ impl App {
         let last = self.session.revealed().checked_sub(1);
         match action {
             Action::Tick(dt) => self.tick(dt),
-            Action::TogglePause => self.paused = !self.paused,
+            Action::TogglePause => match &mut self.feed {
+                Feed::Replay => self.paused = !self.paused,
+                Feed::Live { finished: true, .. } => {}
+                Feed::Live { stepping, .. } => {
+                    self.paused = !self.paused;
+                    *stepping = false;
+                    self.outbox.push(if self.paused {
+                        LiveCommand::Pause
+                    } else {
+                        LiveCommand::Run
+                    });
+                }
+            },
+            Action::Step => match &mut self.feed {
+                Feed::Replay => {
+                    self.paused = true;
+                    self.waited = Duration::ZERO;
+                    self.session.reveal(self.session.revealed() + 1);
+                }
+                Feed::Live { finished: true, .. } => {}
+                Feed::Live { stepping, .. } => {
+                    self.paused = true;
+                    *stepping = true;
+                    self.outbox.push(LiveCommand::Step);
+                }
+            },
             Action::PrevToken => {
                 self.selected = self.selected.map(|s| s.saturating_sub(1));
                 self.following = false;
@@ -101,8 +213,13 @@ impl App {
                 };
             }
             Action::CloseOverlay => self.overlay = None,
-            Action::SpeedUp => self.speed = (self.speed * 2.0).min(SPEED_RANGE.1),
-            Action::SpeedDown => self.speed = (self.speed / 2.0).max(SPEED_RANGE.0),
+            Action::SpeedUp if self.feed == Feed::Replay => {
+                self.speed = (self.speed * 2.0).min(SPEED_RANGE.1);
+            }
+            Action::SpeedDown if self.feed == Feed::Replay => {
+                self.speed = (self.speed / 2.0).max(SPEED_RANGE.0);
+            }
+            Action::SpeedUp | Action::SpeedDown => {}
             Action::CycleColormap => self.colormap = self.colormap.next(),
             Action::Quit => self.quit = true,
         }
@@ -110,7 +227,7 @@ impl App {
     }
 
     fn tick(&mut self, dt: Duration) {
-        if !self.paused {
+        if self.feed == Feed::Replay && !self.paused {
             self.waited += dt;
             while let Some(timing) = self.session.next_timing() {
                 let delay = frame_delay(timing, self.speed);
@@ -198,7 +315,10 @@ impl App {
     /// Whether every frame of the trace is visible.
     #[must_use]
     pub fn has_ended(&self) -> bool {
-        self.session.revealed() == self.session.total()
+        match self.feed {
+            Feed::Replay => self.session.revealed() == self.session.total(),
+            Feed::Live { finished, .. } => finished,
+        }
     }
 
     /// The heatmap values to draw (eased toward the selected frame's).
@@ -228,6 +348,7 @@ mod tests {
     use neurotop_trace::sample_trace;
 
     use super::*;
+    use crate::live::LiveCommand;
     use crate::theme::Colormap;
     use crate::{Action, ReplayOptions, Session, frame_delay};
 
@@ -242,6 +363,110 @@ mod tests {
 
     fn revealed(app: &App) -> usize {
         app.session().revealed()
+    }
+
+    fn live(step: bool) -> (App, Vec<neurotop_trace::TokenFrame>) {
+        let trace = sample_trace(4, 3);
+        let app = App::live(Session::live(trace.meta.clone()), step);
+        (app, trace.frames)
+    }
+
+    #[test]
+    fn live_frames_are_followed_as_they_arrive() {
+        let (mut app, frames) = live(false);
+        assert_eq!((app.mode(), app.selected()), (Mode::Live, None));
+        for frame in frames[..3].iter().cloned() {
+            app.push_frame(frame);
+        }
+        assert_eq!(app.selected(), Some(2));
+        app.update(Action::PrevToken);
+        app.push_frame(frames[3].clone());
+        app.update(Action::Tick(LONG));
+        assert_eq!((app.selected(), revealed(&app)), (Some(1), 4));
+        assert_eq!(app.take_commands(), Vec::<LiveCommand>::new());
+    }
+
+    #[test]
+    fn space_pauses_and_resumes_generation() {
+        let (mut app, _) = live(false);
+        app.update(Action::TogglePause);
+        assert_eq!(
+            (app.take_commands(), app.mode()),
+            (vec![LiveCommand::Pause], Mode::Paused)
+        );
+        app.update(Action::TogglePause);
+        assert_eq!(
+            (app.take_commands(), app.mode()),
+            (vec![LiveCommand::Run], Mode::Live)
+        );
+        assert_eq!(app.take_commands(), Vec::<LiveCommand>::new());
+    }
+
+    #[test]
+    fn n_steps_one_token_and_shows_step_mode() {
+        let (mut app, _) = live(false);
+        app.update(Action::Step);
+        app.update(Action::Step);
+        assert_eq!(app.take_commands(), [LiveCommand::Step, LiveCommand::Step]);
+        assert_eq!(app.mode(), Mode::Step);
+        assert!(!app.is_animating());
+        app.update(Action::TogglePause);
+        assert_eq!(
+            (app.take_commands(), app.mode()),
+            (vec![LiveCommand::Run], Mode::Live)
+        );
+    }
+
+    #[test]
+    fn step_option_starts_in_step_mode() {
+        let (app, _) = live(true);
+        assert_eq!(app.mode(), Mode::Step);
+    }
+
+    #[test]
+    fn finished_live_sends_nothing() {
+        let (mut app, frames) = live(false);
+        app.push_frame(frames[0].clone());
+        app.finish();
+        app.update(Action::TogglePause);
+        app.update(Action::Step);
+        assert_eq!(app.take_commands(), Vec::<LiveCommand>::new());
+        assert_eq!(app.mode(), Mode::Done);
+        app.update(Action::Tick(LONG));
+        assert!(!app.is_animating());
+    }
+
+    #[test]
+    fn speed_keys_are_ignored_live() {
+        let (mut app, _) = live(false);
+        let before = app.speed();
+        app.update(Action::SpeedUp);
+        app.update(Action::SpeedDown);
+        app.update(Action::SpeedDown);
+        assert!((app.speed() - before).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn n_in_replay_reveals_one_frame_while_paused() {
+        let mut app = app(4);
+        app.update(Action::Step);
+        assert_eq!((revealed(&app), app.mode()), (1, Mode::ReplayPaused));
+        app.update(Action::Tick(LONG));
+        assert_eq!(revealed(&app), 1);
+        app.update(Action::Step);
+        assert_eq!(revealed(&app), 2);
+        assert_eq!(app.take_commands(), Vec::<LiveCommand>::new());
+    }
+
+    #[test]
+    fn replay_modes_follow_playback() {
+        let mut app = app(2);
+        assert_eq!(app.mode(), Mode::Replay { speed: 1.0 });
+        app.update(Action::TogglePause);
+        assert_eq!(app.mode(), Mode::ReplayPaused);
+        app.update(Action::TogglePause);
+        app.update(Action::Tick(LONG));
+        assert_eq!(app.mode(), Mode::ReplayEnded);
     }
 
     #[test]

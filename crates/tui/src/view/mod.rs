@@ -26,7 +26,7 @@ use crate::theme::palette;
 use crate::{App, Overlay};
 
 const KEYS: &str =
-    "space pause · ←/→ token · ↑/↓ layer · enter neurons · +/- speed · c colors · q quit";
+    "space pause · n step · ←/→ token · ↑/↓ layer · enter neurons · +/- speed · c colors · q quit";
 
 /// Draws the whole interface for the current state.
 pub fn view(app: &App, frame: &mut Frame) {
