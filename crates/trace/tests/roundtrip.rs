@@ -120,10 +120,13 @@ fn sample_trace_is_deterministic_and_well_formed() {
     }
 }
 
-/// Regenerates the committed v1 fixture. Run only when deliberately creating a new fixture;
-/// v1 must never change once committed.
+/// Regenerates the committed v1 fixture. v1 must never change once committed, so this only
+/// writes when explicitly asked to (`NEUROTOP_WRITE_FIXTURES=1`); a plain `--ignored` run
+/// must not silently overwrite the file the compatibility test checks against.
 #[test]
-#[ignore = "writes tests/fixtures/v1.ntrace"]
+#[ignore = "writes tests/fixtures/v1.ntrace when NEUROTOP_WRITE_FIXTURES=1"]
 fn write_v1_fixture() {
-    sample_trace(2, 2).save(&fixture()).unwrap();
+    if std::env::var_os("NEUROTOP_WRITE_FIXTURES").is_some_and(|v| v == "1") {
+        sample_trace(2, 2).save(&fixture()).unwrap();
+    }
 }

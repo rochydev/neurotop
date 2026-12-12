@@ -25,7 +25,7 @@ fn dispatch(command: Command) -> Result<()> {
     let (name, milestone) = match command {
         Command::Run(args) => return commands::run::execute(args),
         Command::Export(args) => return commands::export::execute(&args),
-        Command::Bench(_) => ("bench", "M2"),
+        Command::Bench(args) => return commands::bench::execute(&args),
         Command::Replay(_) => ("replay", "M3"),
         Command::Demo => ("demo", "M3"),
     };
@@ -45,7 +45,6 @@ mod tests {
     #[test]
     fn unimplemented_commands_name_their_milestone() {
         for (args, expected) in [
-            (&["bench"][..], "milestone M2"),
             (&["replay", "a.ntrace"][..], "milestone M3"),
             (&["demo"][..], "milestone M3"),
         ] {
