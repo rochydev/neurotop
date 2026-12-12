@@ -22,7 +22,8 @@
 //! - probe hooks (neurotop's reason to vendor): `Llama::forward_probed` threads a
 //!   [`Probe`] through every block, each hook guarded by `if P::ENABLED` so `forward` (which
 //!   uses [`NoProbe`]) compiles to the upstream computation; `Llama::logit_lens` applies the
-//!   final norm and `lm_head` to stacked per-layer residuals.
+//!   final norm and `lm_head` to stacked per-layer residuals; `Llama::n_layers` reports the
+//!   number of blocks.
 
 #![allow(
     missing_docs,
@@ -488,6 +489,11 @@ impl Llama {
         let x = x.i((.., seq_len - 1, ..))?.contiguous()?;
         let logits = self.lm_head.forward(&x)?;
         logits.to_dtype(DType::F32)
+    }
+
+    /// Number of transformer blocks.
+    pub fn n_layers(&self) -> usize {
+        self.blocks.len()
     }
 
     /// Logit lens: what each layer would predict if the model stopped there. Applies the final

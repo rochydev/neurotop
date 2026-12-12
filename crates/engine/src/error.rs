@@ -68,6 +68,9 @@ pub enum EngineError {
         /// The model's `max_position_embeddings`.
         max: usize,
     },
+    /// Probed activations are missing or inconsistent with the model.
+    #[error("probe error: {0}")]
+    Probe(String),
     /// The tokenizer failed to load, encode or decode.
     #[error("tokenizer error: {0}")]
     Tokenizer(String),
