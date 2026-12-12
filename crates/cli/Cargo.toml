@@ -24,6 +24,7 @@ metal = ["neurotop-engine/metal"]
 anyhow.workspace = true
 neurotop-engine.workspace = true
 neurotop-trace.workspace = true
+neurotop-tui.workspace = true
 dirs.workspace = true
 clap.workspace = true
 tracing.workspace = true

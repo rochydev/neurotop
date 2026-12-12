@@ -22,14 +22,13 @@ fn main() -> Result<()> {
 
 /// Runs one subcommand to completion.
 fn dispatch(command: Command) -> Result<()> {
-    let (name, milestone) = match command {
-        Command::Run(args) => return commands::run::execute(args),
-        Command::Export(args) => return commands::export::execute(&args),
-        Command::Bench(args) => return commands::bench::execute(&args),
-        Command::Replay(_) => ("replay", "M3"),
-        Command::Demo => ("demo", "M3"),
-    };
-    anyhow::bail!("`neurotop {name}` is not implemented yet (planned for milestone {milestone})")
+    match command {
+        Command::Run(args) => commands::run::execute(args),
+        Command::Export(args) => commands::export::execute(&args),
+        Command::Bench(args) => commands::bench::execute(&args),
+        Command::Replay(args) => commands::play::replay(&args),
+        Command::Demo => commands::play::demo(),
+    }
 }
 
 #[cfg(test)]
@@ -43,14 +42,19 @@ mod tests {
     }
 
     #[test]
-    fn unimplemented_commands_name_their_milestone() {
-        for (args, expected) in [
-            (&["replay", "a.ntrace"][..], "milestone M3"),
-            (&["demo"][..], "milestone M3"),
-        ] {
-            let err = dispatch(command(args)).unwrap_err().to_string();
-            assert!(err.contains(expected), "{args:?}: {err}");
-        }
+    fn replay_of_a_missing_file_names_the_file() {
+        let err = dispatch(command(&["replay", "no-such-trace.ntrace"])).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no-such-trace.ntrace"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn demo_trace_is_valid() {
+        let trace = commands::play::demo_trace().unwrap();
+        assert_eq!(trace.frames.len(), 48);
+        assert!(trace.meta.reduction.logit_lens);
     }
 
     #[test]

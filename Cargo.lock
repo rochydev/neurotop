@@ -2257,6 +2257,7 @@ dependencies = [
  "dirs 7.0.0",
  "neurotop-engine",
  "neurotop-trace",
+ "neurotop-tui",
  "serde_json",
  "tempfile",
  "tracing",

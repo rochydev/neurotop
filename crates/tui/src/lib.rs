@@ -23,3 +23,8 @@ pub use playback::{ReplayOptions, frame_delay};
 pub mod view;
 
 pub use view::view;
+mod error;
+pub mod runner;
+
+pub use error::TuiError;
+pub use runner::run_replay;
