@@ -7,7 +7,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::App;
 use crate::app::Mode;
-use crate::text::fit_width;
+use crate::text::{fit_width, printable};
 use crate::theme::palette;
 
 /// Left title (model, device, speed, position) and right title (mode, and `● REC` while
@@ -16,7 +16,9 @@ use crate::theme::palette;
 pub(super) fn titles(app: &App, recording: bool, width: u16) -> (Line<'static>, Line<'static>) {
     let session = app.session();
     let meta = session.meta();
-    let model = meta.model.id.rsplit('/').next().unwrap_or_default();
+    // Trace metadata is untrusted: no control or bidi characters reach the terminal.
+    let model = printable(meta.model.id.rsplit('/').next().unwrap_or_default());
+    let device = printable(&meta.model.device);
     let selected = app.selected().and_then(|i| session.frame(i));
     let rate = selected
         .map(|f| f.timing.tokens_per_sec)
@@ -56,12 +58,12 @@ pub(super) fn titles(app: &App, recording: bool, width: u16) -> (Line<'static>, 
     // Least useful first to go: the model name, then the device, then the speed.
     let candidates = [
         vec![
-            model,
-            meta.model.device.as_str(),
+            model.as_str(),
+            device.as_str(),
             rate.as_str(),
             token.as_str(),
         ],
-        vec![meta.model.device.as_str(), rate.as_str(), token.as_str()],
+        vec![device.as_str(), rate.as_str(), token.as_str()],
         vec![rate.as_str(), token.as_str()],
         vec![token.as_str()],
     ];

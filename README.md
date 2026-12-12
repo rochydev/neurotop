@@ -70,7 +70,7 @@ neurotop bench --model HuggingFaceTB/SmolLM2-135M-Instruct
   - **Replay** plays a recorded `.ntrace`; `+`/`-` change the speed.
 - **`--record file.ntrace`** saves the session, even when you quit early.
 - **`demo`** plays the bundled trace; **`export`** converts a trace to JSON; **`bench`** measures the cost of the probes.
-- **Logs** go to a file, never to the terminal: `%LOCALAPPDATA%\neurotop` on Windows, `~/Library/Logs/neurotop` on macOS, `~/.local/state/neurotop` on Linux, or `--log-file`. `RUST_LOG=debug` for more.
+- **Logs** go to a file, never to the terminal: `%LOCALAPPDATA%\neurotop` on Windows, `~/Library/Logs/neurotop` on macOS, `~/.local/state/neurotop` on Linux, or `--log-file`. `RUST_LOG=debug` for more. neurotop's own log is emptied when it passes 10 MiB; a file named with `--log-file` is never truncated.
 
 ## Keys
 
@@ -154,16 +154,21 @@ are converted on load). A trace from a newer neurotop is refused with a clear me
 neurotop uses 24-bit colour when the terminal supports it. Detection looks at `COLORTERM`,
 `WT_SESSION`, `TERM_PROGRAM` and `TERM`; Windows terminals always get 24-bit. Otherwise every
 frame is converted to the xterm 256-colour palette, keeping the colormaps ordered from dark to
-bright. Force a choice with `--color truecolor` or `--color 256`.
+bright. Inside tmux or screen it is always 256, because the variables inherited from the outer
+terminal do not say whether the multiplexer passes 24-bit colour through. Force a choice with
+`--color truecolor` (for example in tmux with `Tc` set) or `--color 256`.
 
 `NO_COLOR` is not honoured: in neurotop colour is the data (the heatmap and the confidence of
 each token), not decoration.
 
 ## Performance
 
-On a Ryzen 7 9800X3D, on the CPU, SmolLM2-360M generates about 17–29 tokens per second. The
-probes cost 2–10 % and the logit lens about 20 % more. See [docs/benchmarks.md](docs/benchmarks.md)
-for the numbers and `neurotop bench` to measure your machine.
+On a Ryzen 7 9800X3D, on the CPU, the interface shows SmolLM2-360M generating about 15–19 tokens
+per second (17–29 without any probes) and SmolLM2-135M about 31–35. Recording the panels costs
+2–10 %; the logit lens costs about 20 % more on the 360M model and about 40 % on the 135M one,
+because it scales with the vocabulary, not the model. `--no-logit-lens` skips it. See
+[docs/benchmarks.md](docs/benchmarks.md) for the numbers and `neurotop bench` to measure your
+machine.
 
 ## Development
 

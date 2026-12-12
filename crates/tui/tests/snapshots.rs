@@ -175,6 +175,8 @@ fn hostile_trace() -> Trace {
     ];
     let mut trace = sample_trace(6, 3);
     "evil \u{1b}]0;title\u{7} prompt".clone_into(&mut trace.meta.prompt);
+    "org/\u{202e}model\u{1b}[2J".clone_into(&mut trace.meta.model.id);
+    "\u{202e}cpu\u{7}".clone_into(&mut trace.meta.model.device);
     for (i, token) in trace.meta.prompt_tokens.iter_mut().enumerate() {
         NASTY[i % NASTY.len()].clone_into(&mut token.text);
     }

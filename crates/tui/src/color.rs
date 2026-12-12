@@ -4,6 +4,8 @@
 //! Every view draws in truecolor; [`downgrade`] converts a finished frame once, at the single
 //! point where it is handed to the terminal, so no widget needs to know the mode.
 
+use std::collections::HashMap;
+
 use ratatui::{buffer::Buffer, style::Color};
 
 /// How colours reach the terminal.
@@ -25,9 +27,20 @@ const TRUECOLOR_TERMS: [&str; 5] = ["kitty", "alacritty", "direct", "truecolor",
 ///
 /// Truecolor when `COLORTERM` says so, in Windows Terminal (`WT_SESSION`), in a few terminals
 /// known by `TERM_PROGRAM` or `TERM`, and on Windows, whose consoles do 24-bit colour since
-/// Windows 10. Everything else (macOS Terminal, the Linux console, tmux without `Tc`) gets 256.
+/// Windows 10. Everything else (macOS Terminal, the Linux console) gets 256.
+///
+/// Inside tmux or screen it is always 256: those variables are inherited from the terminal
+/// that started the multiplexer and say nothing about whether the multiplexer passes 24-bit
+/// colour through (tmux needs `Tc` for that). A multiplexer that has to convert colours
+/// itself picks the plain nearest colour, which can make the heatmap darker as values rise;
+/// the 256 palette here keeps it ordered. `--color truecolor` overrides.
 #[must_use]
 pub fn detect_color_mode(var: impl Fn(&str) -> Option<String>, windows: bool) -> ColorMode {
+    let multiplexer = var("TMUX").is_some()
+        || var("TERM").is_some_and(|v| v.starts_with("tmux") || v.starts_with("screen"));
+    if multiplexer {
+        return ColorMode::Ansi256;
+    }
     let truecolor = var("COLORTERM").is_some_and(|v| v == "truecolor" || v == "24bit")
         || var("WT_SESSION").is_some()
         || var("TERM_PROGRAM").is_some_and(|v| TRUECOLOR_PROGRAMS.contains(&v.as_str()))
@@ -91,13 +104,71 @@ pub fn to_ansi256(color: Color) -> Color {
 }
 
 /// Converts every cell's foreground and background to `mode`. A no-op for truecolor.
+///
+/// For one-off conversions; a render loop keeps a [`Downgrader`], which remembers colours
+/// across frames.
 pub fn downgrade(buffer: &mut Buffer, mode: ColorMode) {
-    if mode == ColorMode::TrueColor {
-        return;
+    Downgrader::new(mode).apply(buffer);
+}
+
+/// Colours remembered before the cache starts over: the heatmap eases through new shades on
+/// every frame, so the set of colours seen is unbounded over a long session.
+const CACHE_LIMIT: usize = 1 << 16;
+
+/// Converts frames to a [`ColorMode`], searching the palette once per distinct colour.
+///
+/// A frame has thousands of cells but few distinct colours, and [`to_ansi256`] searches all
+/// 240 palette entries, so converting every cell of every frame would cost milliseconds per
+/// frame on slow machines.
+#[derive(Debug)]
+pub struct Downgrader {
+    mode: ColorMode,
+    cache: HashMap<(u8, u8, u8), Color>,
+    searches: usize,
+}
+
+impl Downgrader {
+    /// A converter to `mode` with nothing remembered yet.
+    #[must_use]
+    pub fn new(mode: ColorMode) -> Self {
+        Self {
+            mode,
+            cache: HashMap::new(),
+            searches: 0,
+        }
     }
-    for cell in &mut buffer.content {
-        cell.fg = to_ansi256(cell.fg);
-        cell.bg = to_ansi256(cell.bg);
+
+    /// Converts every cell's foreground and background. A no-op for truecolor.
+    pub fn apply(&mut self, buffer: &mut Buffer) {
+        if self.mode == ColorMode::TrueColor {
+            return;
+        }
+        for cell in &mut buffer.content {
+            cell.fg = self.convert(cell.fg);
+            cell.bg = self.convert(cell.bg);
+        }
+    }
+
+    /// How many palette searches have run (the colours not found in the cache).
+    #[must_use]
+    pub fn searches(&self) -> usize {
+        self.searches
+    }
+
+    fn convert(&mut self, color: Color) -> Color {
+        let Color::Rgb(r, g, b) = color else {
+            return color;
+        };
+        if let Some(&indexed) = self.cache.get(&(r, g, b)) {
+            return indexed;
+        }
+        if self.cache.len() >= CACHE_LIMIT {
+            self.cache.clear();
+        }
+        self.searches += 1;
+        let indexed = to_ansi256(color);
+        self.cache.insert((r, g, b), indexed);
+        indexed
     }
 }
 
@@ -140,6 +211,31 @@ mod tests {
             (&[("COLORTERM", "")], false, Ansi256),
             (&[], true, TrueColor),
             (&[], false, Ansi256),
+            // Inside a multiplexer the outer terminal's variables are inherited and say
+            // nothing about what the multiplexer passes through.
+            (
+                &[
+                    ("TMUX", "/tmp/tmux-1000/default,1,0"),
+                    ("COLORTERM", "truecolor"),
+                ],
+                false,
+                Ansi256,
+            ),
+            (
+                &[("TERM", "tmux-256color"), ("COLORTERM", "truecolor")],
+                false,
+                Ansi256,
+            ),
+            (
+                &[("TERM", "screen-256color"), ("WT_SESSION", "x")],
+                false,
+                Ansi256,
+            ),
+            (
+                &[("TMUX", "x"), ("TERM_PROGRAM", "WezTerm")],
+                false,
+                Ansi256,
+            ),
         ];
         for (pairs, windows, expected) in cases {
             assert_eq!(
@@ -213,5 +309,47 @@ mod tests {
             assert!(!matches!(cell.bg, Color::Rgb(..)), "{cell:?}");
         }
         assert_eq!(buffer[(2, 0)].fg, Color::Indexed(3));
+    }
+
+    #[test]
+    fn downgrader_converts_each_distinct_colour_once() {
+        // A 200×56 frame of 64 distinct colours: the palette search runs 64 times, not 22400.
+        let area = Rect::new(0, 0, 200, 56);
+        let mut buffer = Buffer::empty(area);
+        let colour = |i: usize| {
+            let level = u8::try_from(i % 64 * 4).unwrap_or(u8::MAX);
+            Color::Rgb(level, 255 - level, level / 2)
+        };
+        for (i, cell) in buffer.content.iter_mut().enumerate() {
+            cell.fg = colour(i);
+            cell.bg = colour(i + 7);
+        }
+        let expected: Vec<_> = buffer
+            .content
+            .iter()
+            .map(|cell| (to_ansi256(cell.fg), to_ansi256(cell.bg)))
+            .collect();
+
+        let mut downgrader = Downgrader::new(ColorMode::Ansi256);
+        downgrader.apply(&mut buffer);
+        downgrader.apply(&mut buffer);
+
+        let got: Vec<_> = buffer
+            .content
+            .iter()
+            .map(|cell| (cell.fg, cell.bg))
+            .collect();
+        assert_eq!(got, expected);
+        assert_eq!(downgrader.searches(), 64);
+    }
+
+    #[test]
+    fn downgrader_does_nothing_in_truecolor() {
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 3, 1));
+        buffer[(0, 0)].fg = Color::Rgb(1, 2, 3);
+        let mut downgrader = Downgrader::new(ColorMode::TrueColor);
+        downgrader.apply(&mut buffer);
+        assert_eq!(buffer[(0, 0)].fg, Color::Rgb(1, 2, 3));
+        assert_eq!(downgrader.searches(), 0);
     }
 }

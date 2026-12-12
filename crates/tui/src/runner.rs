@@ -12,7 +12,7 @@ use ratatui::crossterm::event::{self, Event, KeyEvent};
 use ratatui::crossterm::event::{DisableBracketedPaste, EnableBracketedPaste};
 use ratatui::{DefaultTerminal, Frame};
 
-use crate::color::{ColorMode, downgrade};
+use crate::color::{ColorMode, Downgrader};
 use crate::live::{LiveCommand, LiveEvent};
 use crate::shell::{LiveApp, LiveOptions, LiveOutcome};
 use crate::{Action, App, ReplayOptions, Session, TuiError, action_for, view, view_live};
@@ -290,6 +290,7 @@ fn event_loop(
     program.on_resize(size.width, size.height);
     let mut last = Instant::now();
     let mut dirty = true;
+    let mut downgrader = Downgrader::new(color);
     loop {
         dirty |= program.pump();
         if program.should_quit() {
@@ -302,7 +303,7 @@ fn event_loop(
         if dirty || moving {
             terminal.draw(|frame| {
                 program.draw(frame);
-                downgrade(frame.buffer_mut(), color);
+                downgrader.apply(frame.buffer_mut());
             })?;
             dirty = false;
         }

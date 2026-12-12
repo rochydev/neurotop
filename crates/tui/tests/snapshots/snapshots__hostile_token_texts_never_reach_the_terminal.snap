@@ -2,7 +2,7 @@
 source: crates/tui/tests/snapshots.rs
 expression: out
 ---
-"╭ neurotop ─ tiny-llama ─ cpu ─ 23.8 tok/s ─ token 6/6 ─────────────────────────────────────────────────────[REPLAY ■] ╮"
+"╭ neurotop ─ �model [2J ─ �cpu  ─ 23.8 tok/s ─ token 6/6 ───────────────────────────────────────────────────[REPLAY ■] ╮"
 "│╭ Output ─────────────────────────────────────────────────────────────╮╭ Next token ─────────────────────────────────╮│"
 "││evil �]0;title� prompt                                               ││▸ �bell      ██████████▎                 0.38││"
 "││                                                                     ││  �evil      ████▊                       0.18││"

@@ -30,11 +30,13 @@ pub fn default_log_path() -> Option<PathBuf> {
 ///
 /// The returned guard flushes pending log lines when dropped; keep it alive until exit.
 pub fn try_init(path: Option<&Path>) -> Option<WorkerGuard> {
-    let result = path
-        .map(Path::to_path_buf)
-        .or_else(default_log_path)
-        .ok_or_else(|| anyhow!("no per-user directory found; pass --log-file"))
-        .and_then(|path| init(&path));
+    // Only neurotop's own log is capped: a file the user names may be shared with other tools.
+    let result = match path {
+        Some(path) => init(path, None),
+        None => default_log_path()
+            .ok_or_else(|| anyhow!("no per-user directory found; pass --log-file"))
+            .and_then(|path| init(&path, Some(MAX_LOG_BYTES))),
+    };
     match result {
         Ok(guard) => Some(guard),
         Err(err) => {
@@ -45,9 +47,9 @@ pub fn try_init(path: Option<&Path>) -> Option<WorkerGuard> {
 }
 
 /// Installs the global logger, writing to `path` with the level taken from `RUST_LOG`.
-fn init(path: &Path) -> Result<WorkerGuard> {
+fn init(path: &Path, cap: Option<u64>) -> Result<WorkerGuard> {
     let filter = std::env::var(EnvFilter::DEFAULT_ENV).unwrap_or_default();
-    let (subscriber, guard) = file_subscriber(path, &filter)?;
+    let (subscriber, guard) = file_subscriber(path, &filter, cap)?;
     // `try_init` also forwards records from crates that log through `log` (e.g. tokenizers).
     subscriber
         .try_init()
@@ -56,10 +58,12 @@ fn init(path: &Path) -> Result<WorkerGuard> {
 }
 
 /// Builds a subscriber that appends plain-text events matching `filter` to `path`
-/// (`filter` uses `RUST_LOG` syntax; empty or invalid directives mean INFO).
+/// (`filter` uses `RUST_LOG` syntax; empty or invalid directives mean INFO). A file already
+/// larger than `cap` bytes is emptied first.
 fn file_subscriber(
     path: &Path,
     filter: &str,
+    cap: Option<u64>,
 ) -> Result<(
     impl tracing::Subscriber + Send + Sync + 'static,
     WorkerGuard,
@@ -73,7 +77,9 @@ fn file_subscriber(
         .unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(dir)
         .with_context(|| format!("cannot create log directory `{}`", dir.display()))?;
-    if std::fs::metadata(path).is_ok_and(|meta| meta.len() > MAX_LOG_BYTES) {
+    if let Some(cap) = cap
+        && std::fs::metadata(path).is_ok_and(|meta| meta.len() > cap)
+    {
         std::fs::File::create(path)
             .with_context(|| format!("cannot truncate log file `{}`", path.display()))?;
     }
@@ -107,7 +113,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("nested").join("logs").join("neurotop.log");
 
-        let (subscriber, guard) = file_subscriber(&path, "info").unwrap();
+        let (subscriber, guard) = file_subscriber(&path, "info", Some(MAX_LOG_BYTES)).unwrap();
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!("hello from the test");
             tracing::debug!("filtered out at info level");
@@ -131,13 +137,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("neurotop.log");
         std::fs::write(&path, vec![b'x'; 11 * 1024 * 1024]).unwrap();
-        let (_subscriber, guard) = file_subscriber(&path, "info").unwrap();
+        let (_subscriber, guard) = file_subscriber(&path, "info", Some(MAX_LOG_BYTES)).unwrap();
         drop(guard);
         assert!(std::fs::metadata(&path).unwrap().len() < 1024 * 1024);
 
         // A log under the cap keeps its earlier runs.
         std::fs::write(&path, "earlier run\n").unwrap();
-        let (_subscriber, guard) = file_subscriber(&path, "info").unwrap();
+        let (_subscriber, guard) = file_subscriber(&path, "info", Some(MAX_LOG_BYTES)).unwrap();
         drop(guard);
         assert!(
             std::fs::read_to_string(&path)
@@ -146,10 +152,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_log_file_the_user_named_is_never_truncated() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.log");
+        std::fs::write(&path, vec![b'x'; 11 * 1024 * 1024]).unwrap();
+        let (_subscriber, guard) = file_subscriber(&path, "info", None).unwrap();
+        drop(guard);
+        assert!(std::fs::metadata(&path).unwrap().len() >= 11 * 1024 * 1024);
+    }
+
     fn log_with_filter(filter: &str) -> String {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("neurotop.log");
-        let (subscriber, guard) = file_subscriber(&path, filter).unwrap();
+        let (subscriber, guard) = file_subscriber(&path, filter, Some(MAX_LOG_BYTES)).unwrap();
         tracing::subscriber::with_default(subscriber, || tracing::info!("info event"));
         drop(guard);
         std::fs::read_to_string(&path).unwrap()
@@ -182,6 +198,6 @@ mod tests {
 
     #[test]
     fn rejects_a_path_without_file_name() {
-        assert!(file_subscriber(Path::new("/"), "info").is_err());
+        assert!(file_subscriber(Path::new("/"), "info", None).is_err());
     }
 }
