@@ -152,6 +152,21 @@ fn lens_missing_120x40() {
     insta::assert_snapshot!(render(&settled(trace, 3), 120, 40));
 }
 
+/// Traces migrated from format v1 often do not know the chosen token's lens rank.
+#[test]
+fn lens_with_unknown_ranks_140x42() {
+    let mut trace = demo();
+    for lens in trace
+        .frames
+        .iter_mut()
+        .flat_map(|f| &mut f.layers)
+        .filter_map(|l| l.lens.as_mut())
+    {
+        lens.chosen = None;
+    }
+    insta::assert_snapshot!(render(&settled(trace, 12), 140, 42));
+}
+
 #[test]
 fn crystallization_is_starred() {
     let trace = demo();
