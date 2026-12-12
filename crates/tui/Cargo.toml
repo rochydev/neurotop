@@ -9,6 +9,13 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+neurotop-trace.workspace = true
+thiserror.workspace = true
+unicode-width.workspace = true
+
+[dev-dependencies]
+neurotop-trace = { workspace = true, features = ["test-util"] }
+insta.workspace = true
 
 [lints]
 workspace = true
