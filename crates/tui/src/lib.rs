@@ -23,7 +23,7 @@ pub mod prompt;
 pub mod theme;
 
 pub use action::{Action, action_for};
-pub use app::{App, Mode, Overlay};
+pub use app::{App, Focus, Mode, Overlay, View, next_view};
 pub use playback::{ReplayOptions, frame_delay};
 pub mod view;
 

@@ -41,6 +41,15 @@ pub enum Action {
     CycleColormap,
     /// Open or close the help overlay.
     ToggleHelp,
+    /// Switch between the full layout and one big panel at a time.
+    CycleView,
+    /// The terminal changed size (sent at start and on every resize).
+    Resize {
+        /// Columns.
+        width: u16,
+        /// Rows.
+        height: u16,
+    },
     /// Leave the app.
     Quit,
 }
@@ -74,6 +83,7 @@ pub fn action_for(key: KeyEvent) -> Option<Action> {
         KeyCode::Char('-') => Action::SpeedDown,
         KeyCode::Char('c') => Action::CycleColormap,
         KeyCode::Char('?') => Action::ToggleHelp,
+        KeyCode::Char('v') => Action::CycleView,
         KeyCode::Char('q') => Action::Quit,
         _ => return None,
     })

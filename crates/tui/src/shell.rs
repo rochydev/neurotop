@@ -61,6 +61,8 @@ pub struct LiveApp {
     outbox: Vec<LiveCommand>,
     clock: Duration,
     quit: bool,
+    /// The last terminal size, handed to the dashboard when it appears.
+    size: Option<(u16, u16)>,
 }
 
 impl LiveApp {
@@ -79,6 +81,7 @@ impl LiveApp {
             outbox: Vec::new(),
             clock: Duration::ZERO,
             quit: false,
+            size: None,
         };
         if let Some(prompt) = prompt {
             app.submit(prompt);
@@ -205,7 +208,11 @@ impl LiveApp {
             LiveEvent::Started(meta) => {
                 self.load = None;
                 let session = Session::live(*meta);
-                self.dashboard = Some(App::live(session, self.options.step));
+                let mut dashboard = App::live(session, self.options.step);
+                if let Some((width, height)) = self.size {
+                    dashboard.update(Action::Resize { width, height });
+                }
+                self.dashboard = Some(dashboard);
             }
             LiveEvent::Frame(frame) => {
                 if let Some(app) = &mut self.dashboard {
@@ -231,6 +238,14 @@ impl LiveApp {
         }
         if let Some(app) = &mut self.dashboard {
             app.finish();
+        }
+    }
+
+    /// The terminal changed size.
+    pub fn on_resize(&mut self, width: u16, height: u16) {
+        self.size = Some((width, height));
+        if let Some(app) = &mut self.dashboard {
+            app.update(Action::Resize { width, height });
         }
     }
 

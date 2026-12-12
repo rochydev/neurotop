@@ -3,13 +3,17 @@
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::App;
 use crate::app::Mode;
+use crate::text::fit_width;
 use crate::theme::palette;
 
 /// Left title (model, device, speed, position) and right title (mode, and `● REC` while
 /// recording).
-pub(super) fn titles(app: &App, recording: bool) -> (Line<'static>, Line<'static>) {
+/// Both fit a terminal `width` columns wide: the left one is cut with `…` first.
+pub(super) fn titles(app: &App, recording: bool, width: u16) -> (Line<'static>, Line<'static>) {
     let session = app.session();
     let meta = session.meta();
     let model = meta.model.id.rsplit('/').next().unwrap_or_default();
@@ -27,11 +31,6 @@ pub(super) fn titles(app: &App, recording: bool) -> (Line<'static>, Line<'static
                 .fg(palette::ACCENT)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::raw(format!(
-            " ─ {model} ─ {} ─ {rate} tok/s ─ token {position}/{} ",
-            meta.model.device,
-            session.total()
-        )),
     ]);
     let mode = match app.mode() {
         Mode::Replay { speed } => format!("[REPLAY ▶ {speed}×]"),
@@ -50,5 +49,28 @@ pub(super) fn titles(app: &App, recording: bool) -> (Line<'static>, Line<'static
     }
     spans.push(Span::raw(" "));
     let right = Line::from(spans);
+    // Two corners, a gap before the right title, and " neurotop".
+    let room = usize::from(width).saturating_sub(right.width() + 3 + left.width());
+    let token = format!("token {position}/{}", session.total());
+    let rate = format!("{rate} tok/s");
+    // Least useful first to go: the model name, then the device, then the speed.
+    let candidates = [
+        vec![
+            model,
+            meta.model.device.as_str(),
+            rate.as_str(),
+            token.as_str(),
+        ],
+        vec![meta.model.device.as_str(), rate.as_str(), token.as_str()],
+        vec![rate.as_str(), token.as_str()],
+        vec![token.as_str()],
+    ];
+    let details = candidates
+        .iter()
+        .map(|parts| format!(" ─ {} ", parts.join(" ─ ")))
+        .find(|text| text.width() <= room)
+        .unwrap_or_else(|| fit_width(&format!(" ─ {token} "), room));
+    let mut left = left;
+    left.spans.push(Span::raw(details));
     (left, right)
 }

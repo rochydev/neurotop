@@ -21,6 +21,38 @@ pub enum Overlay {
     Help,
 }
 
+/// The panel that gets the screen in the compact view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    /// Layers × neurons heatmap.
+    Neurons,
+    /// Logit lens.
+    Lens,
+    /// Attention heads.
+    Attention,
+}
+
+/// How the dashboard is laid out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum View {
+    /// Every panel (needs [`MIN_WIDTH`](crate::view::MIN_WIDTH)×[`MIN_HEIGHT`](crate::view::MIN_HEIGHT)).
+    Full,
+    /// Output, next token, timeline and one big panel.
+    Compact(Focus),
+}
+
+/// The view after `view` when `v` is pressed: Full, then each compact panel, then Full again
+/// (skipped while the full layout does not fit).
+#[must_use]
+pub fn next_view(view: View, full_fits: bool) -> View {
+    match view {
+        View::Compact(Focus::Neurons) => View::Compact(Focus::Lens),
+        View::Compact(Focus::Lens) => View::Compact(Focus::Attention),
+        View::Compact(Focus::Attention) if full_fits => View::Full,
+        View::Full | View::Compact(Focus::Attention) => View::Compact(Focus::Neurons),
+    }
+}
+
 /// Where frames come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Feed {
@@ -75,6 +107,10 @@ pub struct App {
     overlay: Option<Overlay>,
     /// First help item shown while the help is open.
     help_scroll: usize,
+    /// The layout the user chose; Full falls back to compact while it does not fit.
+    view: View,
+    /// Whether the terminal is big enough for the full layout (last [`Action::Resize`]).
+    full_fits: bool,
     /// The chosen attention head, kept as chosen: [`App::head`] clamps it to the layer shown.
     head: Option<usize>,
     colormap: Colormap,
@@ -102,6 +138,8 @@ impl App {
             waited: Duration::ZERO,
             overlay: None,
             help_scroll: 0,
+            view: View::Full,
+            full_fits: true,
             head: None,
             colormap: Colormap::Viridis,
             heat: Smoothed::new(),
@@ -260,6 +298,17 @@ impl App {
             }
             Action::SpeedUp | Action::SpeedDown => {}
             Action::CycleColormap => self.colormap = self.colormap.next(),
+            Action::CycleView => {
+                let shown = match self.view {
+                    View::Full if !self.full_fits => View::Compact(Focus::Neurons),
+                    view => view,
+                };
+                self.view = next_view(shown, self.full_fits);
+            }
+            Action::Resize { width, height } => {
+                self.full_fits =
+                    width >= crate::view::MIN_WIDTH && height >= crate::view::MIN_HEIGHT;
+            }
             Action::Quit => self.quit = true,
         }
         self.sync_selection();
@@ -358,6 +407,12 @@ impl App {
     #[must_use]
     pub fn overlay(&self) -> Option<Overlay> {
         self.overlay
+    }
+
+    /// The layout the user chose (the full layout is drawn only where it fits).
+    #[must_use]
+    pub fn view(&self) -> View {
+        self.view
     }
 
     /// The first help item shown.
@@ -721,6 +776,71 @@ mod tests {
         app.update(Action::CloseOverlay);
         app.update(Action::LayerDown);
         assert_eq!(app.layer(), layer + 1);
+    }
+
+    #[test]
+    fn views_cycle_and_skip_full_when_it_does_not_fit() {
+        use Focus::{Attention, Lens, Neurons};
+        assert_eq!(next_view(View::Full, true), View::Compact(Neurons));
+        assert_eq!(next_view(View::Compact(Neurons), true), View::Compact(Lens));
+        assert_eq!(
+            next_view(View::Compact(Lens), true),
+            View::Compact(Attention)
+        );
+        assert_eq!(next_view(View::Compact(Attention), true), View::Full);
+        assert_eq!(
+            next_view(View::Compact(Attention), false),
+            View::Compact(Neurons)
+        );
+
+        let mut app = app(3);
+        assert_eq!(app.view(), View::Full);
+        app.update(Action::Resize {
+            width: 80,
+            height: 24,
+        });
+        // Full does not fit, so Neurons is on screen: v moves on from what is shown.
+        app.update(Action::CycleView);
+        assert_eq!(app.view(), View::Compact(Lens));
+        app.update(Action::CycleView);
+        app.update(Action::CycleView);
+        assert_eq!(app.view(), View::Compact(Neurons));
+    }
+
+    #[test]
+    fn the_chosen_view_survives_a_resize_round_trip() {
+        let mut app = app(3);
+        app.update(Action::Resize {
+            width: 140,
+            height: 42,
+        });
+        app.update(Action::CycleView);
+        app.update(Action::CycleView);
+        assert_eq!(app.view(), View::Compact(Focus::Lens));
+        app.update(Action::Resize {
+            width: 80,
+            height: 24,
+        });
+        app.update(Action::Resize {
+            width: 140,
+            height: 42,
+        });
+        assert_eq!(app.view(), View::Compact(Focus::Lens));
+
+        let mut full = self::app(3);
+        full.update(Action::Resize {
+            width: 80,
+            height: 24,
+        });
+        full.update(Action::Resize {
+            width: 140,
+            height: 42,
+        });
+        assert_eq!(
+            full.view(),
+            View::Full,
+            "a small window does not change the choice"
+        );
     }
 
     #[test]

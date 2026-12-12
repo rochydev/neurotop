@@ -1,0 +1,23 @@
+---
+source: crates/tui/tests/snapshots.rs
+expression: "render(&settled(sample_trace(6, 3), 3), 59, 19)"
+---
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+" Terminal too small: 59×19 — neurotop needs at least 60×20 "
+"                 (100×30 for every panel).                 "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "
+"                                                           "

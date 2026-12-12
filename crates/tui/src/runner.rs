@@ -165,6 +165,7 @@ trait Program {
         }
     }
     fn on_paste(&mut self, _text: &str) {}
+    fn on_resize(&mut self, width: u16, height: u16);
     fn tick(&mut self, dt: Duration);
     fn draw(&self, frame: &mut Frame);
     fn should_quit(&self) -> bool;
@@ -184,6 +185,10 @@ impl Program for App {
         if let Some(action) = action_for(key) {
             self.update(action);
         }
+    }
+
+    fn on_resize(&mut self, width: u16, height: u16) {
+        self.update(Action::Resize { width, height });
     }
 
     fn tick(&mut self, dt: Duration) {
@@ -222,6 +227,10 @@ impl Program for Live {
 
     fn on_paste(&mut self, text: &str) {
         self.app.on_paste(text);
+    }
+
+    fn on_resize(&mut self, width: u16, height: u16) {
+        self.app.on_resize(width, height);
     }
 
     fn tick(&mut self, dt: Duration) {
@@ -273,6 +282,8 @@ fn event_loop(
     program: &mut impl Program,
     color: ColorMode,
 ) -> Result<(), TuiError> {
+    let size = terminal.size()?;
+    program.on_resize(size.width, size.height);
     let mut last = Instant::now();
     let mut dirty = true;
     loop {
@@ -307,7 +318,7 @@ fn event_loop(
                         program.on_keys(&std::mem::take(&mut keys));
                         program.on_paste(&text);
                     }
-                    Event::Resize(..) => {}
+                    Event::Resize(width, height) => program.on_resize(width, height),
                     _ => continue,
                 }
                 dirty = true;

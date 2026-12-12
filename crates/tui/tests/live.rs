@@ -275,3 +275,15 @@ fn outcome_carries_frames_so_far_and_the_error() {
     assert_eq!(trace.frames, sample_trace(6, 3).frames[..3]);
     assert_eq!(outcome.error.as_deref(), Some("boom"));
 }
+
+#[test]
+fn a_size_seen_before_the_dashboard_still_counts() {
+    let trace = sample_trace(6, 3);
+    let mut app = LiveApp::new(options(Some("x"), false));
+    app.on_resize(80, 24);
+    app.on_event(LiveEvent::Started(Box::new(trace.meta.clone())));
+    // Full does not fit at 80×24, so v goes from neurons (shown) to the lens.
+    app.on_key(key(KeyCode::Char('v')));
+    let screen = render(&app, 80, 24);
+    assert!(screen.contains("Logit lens"), "{screen}");
+}

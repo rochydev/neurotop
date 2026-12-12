@@ -50,24 +50,116 @@ fn zero_frames_120x40() {
 }
 
 #[test]
-fn too_small_80x24() {
-    insta::assert_snapshot!(render(&settled(sample_trace(6, 3), 3), 80, 24));
+fn too_small_59x19() {
+    insta::assert_snapshot!(render(&settled(sample_trace(6, 3), 3), 59, 19));
+}
+
+fn compact(focus_presses: usize, w: u16, h: u16) -> String {
+    let mut app = settled(demo(), 12);
+    app.update(Action::Resize {
+        width: w,
+        height: h,
+    });
+    for _ in 0..focus_presses {
+        app.update(Action::CycleView);
+    }
+    render(&app, w, h)
+}
+
+#[test]
+fn compact_80x24_neurons() {
+    insta::assert_snapshot!(compact(0, 80, 24));
+}
+
+#[test]
+fn compact_80x24_lens() {
+    insta::assert_snapshot!(compact(1, 80, 24));
+}
+
+#[test]
+fn compact_80x24_attention() {
+    insta::assert_snapshot!(compact(2, 80, 24));
+}
+
+#[test]
+fn compact_60x20() {
+    insta::assert_snapshot!(compact(0, 60, 20));
+}
+
+#[test]
+fn compact_lens_by_choice_on_a_big_terminal_140x42() {
+    // v from the full layout: neurons, then lens; the full layout fits but is not chosen.
+    insta::assert_snapshot!(compact(2, 140, 42));
+}
+
+#[test]
+fn help_60x20_at_the_top_and_the_end() {
+    let mut app = settled(demo(), 12);
+    app.update(Action::Resize {
+        width: 60,
+        height: 20,
+    });
+    app.update(Action::ToggleHelp);
+    let top = render(&app, 60, 20);
+    for _ in 0..100 {
+        app.update(Action::LayerDown);
+    }
+    let end = render(&app, 60, 20);
+    assert!(end.contains("doubt."), "{end}");
+    insta::assert_snapshot!(format!("{top}\n{end}"));
+}
+
+#[test]
+fn header_fits_sixty_columns() {
+    for width in [60, 80, 100] {
+        let screen = compact(0, width, 24);
+        let first = screen.lines().next().unwrap();
+        assert!(
+            first.contains("token 13/64") && first.contains("[REPLAY"),
+            "{first}"
+        );
+    }
 }
 
 #[test]
 fn degenerate_sizes_do_not_panic() {
-    let app = settled(sample_trace(6, 3), 3);
-    for (w, h) in [
+    let sizes = [
         (0, 0),
         (1, 1),
         (0, 40),
         (120, 0),
+        (59, 19),
+        (59, 20),
+        (60, 19),
+        (60, 20),
+        (61, 21),
+        (99, 29),
         (99, 30),
         (100, 29),
         (100, 30),
-    ] {
-        // `draw`, not `render`: TestBackend's Display panics on a zero-width buffer.
-        draw(&app, w, h);
+    ];
+    for views in 0..4 {
+        for overlay in [
+            None,
+            Some(Action::ToggleHelp),
+            Some(Action::ToggleLayerDetail),
+        ] {
+            let mut app = settled(sample_trace(6, 3), 3);
+            for _ in 0..views {
+                app.update(Action::CycleView);
+            }
+            if let Some(action) = overlay {
+                app.update(action);
+            }
+            for (w, h) in sizes {
+                app.update(Action::Resize {
+                    width: w,
+                    height: h,
+                });
+                // `draw`, not `render`: TestBackend's Display panics on a zero-width buffer.
+                draw(&app, w, h);
+            }
+        }
     }
 }
 
