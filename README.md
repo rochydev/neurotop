@@ -15,7 +15,7 @@ needed, no notebook: one binary in your terminal.
 cargo install neurotop
 ```
 
-That builds a CPU binary (Rust 1.88 or newer). For a GPU build:
+That builds a CPU binary (Rust 1.95 or newer). For a GPU build:
 
 ```sh
 cargo install neurotop --features cuda    # NVIDIA, needs the CUDA toolkit

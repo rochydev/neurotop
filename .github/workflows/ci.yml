@@ -61,14 +61,14 @@ jobs:
       - run: cargo test --workspace --locked
 
   msrv:
-    name: MSRV (1.88)
+    name: MSRV (1.95)
     runs-on: ubuntu-latest
     env:
       # Only check that it builds; warning sets differ between compiler versions.
       RUSTFLAGS: ""
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets --locked
 
