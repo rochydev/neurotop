@@ -70,6 +70,11 @@ neurotop bench --model HuggingFaceTB/SmolLM2-135M-Instruct
   - **Replay** plays a recorded `.ntrace`; `+`/`-` change the speed.
 - **`--record file.ntrace`** saves the session, even when you quit early.
 - **`demo`** plays the bundled trace; **`export`** converts a trace to JSON; **`bench`** measures the cost of the probes.
+- **Live mode with a real model.** SmolLM2-360M answering on the CPU, then travelling back
+  through its answer and picking attention heads:
+
+  ![neurotop run: a question typed into the prompt box, the model's answer streaming in token by token, then the panels following the selected token and attention head](docs/live.gif)
+
 - **Logs** go to a file, never to the terminal: `%LOCALAPPDATA%\neurotop` on Windows, `~/Library/Logs/neurotop` on macOS, `~/.local/state/neurotop` on Linux, or `--log-file`. `RUST_LOG=debug` for more. neurotop's own log is emptied when it passes 10 MiB; a file named with `--log-file` is never truncated.
 
 ## Keys
@@ -115,6 +120,19 @@ the selected token.
   real targets stand out. `tab` selects a head and lights up what it reads in the Output panel.
 - **Timeline**: the entropy of every token in the session. Peaks are the moments of doubt; jump
   to them with `←`/`→`.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![The full dashboard: output coloured by confidence, next-token candidates, the MLP heatmap, the logit lens with its crystallization column, attention heads and the entropy timeline](docs/screenshots/01-dashboard.png) | ![Attention head H01 selected: the tokens it reads light up in the text, and the logit lens marks the layer where the prediction crystallizes](docs/screenshots/02-attention-head.png) |
+| **The dashboard**, mid-replay of the bundled demo. | **An attention head** (`tab`) lights up the tokens it reads. |
+| ![The strongest individual neurons of layer 16, as a bar chart over the heatmap](docs/screenshots/03-top-neurons.png) | ![The help overlay listing every key and a plain-language line per panel](docs/screenshots/06-help.png) |
+| **Top neurons** of the selected layer (`enter`). | **Help** (`?`): every key, and what each panel means. |
+| ![The dashboard in the magma colormap](docs/screenshots/04-magma.png) | ![The dashboard converted to the 256-colour palette](docs/screenshots/10-256-colours.png) |
+| **Colormaps** (`c`): viridis, magma, inferno. | **256 colours** for terminals without truecolor. |
+| ![The compact view on a small terminal, showing the logit lens as one big panel](docs/screenshots/08-compact-lens.png) | ![The prompt box, with the model already loaded](docs/screenshots/11-prompt-box.png) |
+| **Compact view** on small terminals; `v` switches the big panel. | **The prompt box** opens while the model loads. |
 
 ## Architecture
 
@@ -181,8 +199,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 - The interface is tested with snapshot tests ([insta](https://insta.rs)) that render the demo
   trace at several terminal sizes. After an intended change, review them with
   `cargo insta review`, or run the tests with `INSTA_UPDATE=always` and read the diff.
-- The demo GIF is generated with [VHS](https://github.com/charmbracelet/vhs):
-  `cargo build --release`, then `vhs docs/demo.tape`.
+- The GIFs are generated with [VHS](https://github.com/charmbracelet/vhs): `cargo build --release`,
+  then `vhs docs/demo.tape` (the bundled demo, no model needed) and `vhs docs/live.tape` (needs
+  SmolLM2-360M-Instruct downloaded).
 
 ## License
 
