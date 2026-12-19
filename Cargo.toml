@@ -15,7 +15,6 @@ neurotop-engine = { path = "crates/engine", version = "0.1.0" }
 neurotop-trace = { path = "crates/trace", version = "0.1.0" }
 neurotop-tui = { path = "crates/tui", version = "0.1.0" }
 # Dependencies are added here when a crate first uses them (cargo warns on unused ones).
-# Verified versions for upcoming milestones live in the M0-M2 plan's Tech Stack line.
 clap = { version = "4.6.10", features = ["derive"] }
 anyhow = "1.0.105"
 tracing = "0.1.44"

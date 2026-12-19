@@ -76,7 +76,7 @@ neurotop 0.1.0 (M2), candle 0.11.1, 64 tokens per run.
 
 ### Reading the numbers
 
-- Probes without the lens stay within the 15 % budget set in the M0–M2 plan (~5–10 % across
+- Probes without the lens stay within the 15 % budget set for this milestone (~5–10 % across
   runs).
 - The logit lens is the expensive part: ~12–13 ms per token, almost independent of model size,
   because it is dominated by the vocabulary (49152 entries × 30–32 layers): the projection, a
