@@ -11,28 +11,21 @@ needed, no notebook: one binary in your terminal.
 
 ## Install
 
-```sh
-cargo install neurotop
-```
-
-That builds a CPU binary (Rust 1.95 or newer). For a GPU build:
-
-```sh
-cargo install neurotop --features cuda    # NVIDIA, needs the CUDA toolkit
-cargo install neurotop --features metal   # Apple silicon
-```
-
-RTX 50-series cards (Blackwell, `sm_120`) need CUDA 12.8 or newer. The CPU is fast enough for the
-small models neurotop is made for: SmolLM2-360M generates tens of tokens per second.
-
-The latest development version:
+With [Rust](https://rustup.rs) 1.95 or newer:
 
 ```sh
 cargo install --git https://github.com/RochyDev/neurotop neurotop
 ```
 
-Prebuilt binaries for Linux (x86_64), Windows (x86_64) and macOS (Apple silicon) are attached to
-each [release](https://github.com/RochyDev/neurotop/releases).
+That builds a CPU binary, which is fast enough for the small models neurotop is made for:
+SmolLM2-360M generates about 15–20 tokens per second on a desktop CPU. For a GPU build:
+
+```sh
+cargo install --git https://github.com/RochyDev/neurotop neurotop --features cuda    # NVIDIA, needs the CUDA toolkit
+cargo install --git https://github.com/RochyDev/neurotop neurotop --features metal   # Apple silicon
+```
+
+RTX 50-series cards (Blackwell, `sm_120`) need CUDA 12.8 or newer.
 
 ## Try it
 
